@@ -327,7 +327,7 @@ used instead, `root=live:<ISO url> rd.neednet=1 ip=dhcp`, which downloads the
 whole ISO into a RAM disk (allow at least 4 GB). `rd.kiwi.live.pxe` (the AoE
 mode) is not used: it failed with an empty RAM disk.
 
-**NixOS (graphical and minimal live ISOs) - experimental:** NixOS's systemd
+**NixOS (graphical and minimal live ISOs):** NixOS's systemd
 initrd waits for a disk with the ISO's volume label and then loop-mounts
 `nix-store.squashfs` from it, but has no DHCP client and no NFS or CIFS client.
 Bootbeam reads the first boot entry from `EFI/BOOT/grub.cfg` and adds an initrd

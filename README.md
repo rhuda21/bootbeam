@@ -51,7 +51,9 @@ Allow Bootbeam through the firewall if asked. Images and settings are kept in a 
 | Fedora / AlmaLinux / RHEL family live | NFS, otherwise the ISO is downloaded into RAM | Tested (AlmaLinux) |
 | Fedora / RHEL family installers (incl. Silverblue) | `inst.repo=` from the ISO, NFS when available | Tested (Silverblue) |
 | Debian Live, Kali Live | NFS, otherwise squashfs into RAM | Tested (Kali) |
-| openSUSE Live | ISO downloaded into RAM (needs about 4 GB) | Experimental, not confirmed |
+| Alpine Linux | HTTP; runs from RAM (virtio-net only) | Working |
+| NixOS live ISOs | NFS; needs virtio-net or vmxnet3 | Working |
+| openSUSE Live | NFS; with NFS off, downloads the whole ISO into RAM (needs about 4 GB) | Working |
 | Debian / Kali installer | | Not supported |
 | Anything else | iPXE `sanboot` | Experimental |
 
