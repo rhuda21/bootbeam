@@ -45,12 +45,12 @@ Allow Bootbeam through the firewall if asked. Images and settings are kept in a 
 | Image | How it boots | Status |
 |---|---|---|
 | Windows 7 and later install media, WinPE | wimboot, Setup reads the ISO over Bootbeam's built-in SMB2 share | Tested (VMware) |
-| Windows 2000 / XP / 2003 Setup | WinPE of another image runs the media's own `winnt32` | Implemented |
-| Ubuntu, Ubuntu Server, Mint | Read from the NFS share (or SMB); nothing copied to RAM | Tested |
+| Windows 2000 / XP / 2003 Setup | WinPE of another image runs the media's own `winnt32` | Implemented (untested) |
+| Ubuntu, Ubuntu Server, Mint | Read from the NFS share (or SMB); nothing copied to RAM | Tested (Ubuntu) |
 | Arch Linux, Manjaro | NFS or HTTP; ArchBang through an initrd hook | Tested (Arch, Manjaro) |
 | Fedora / AlmaLinux / RHEL family live | NFS, otherwise the ISO is downloaded into RAM | Tested (AlmaLinux) |
-| Fedora / RHEL family installers (incl. Silverblue) | `inst.repo=` from the ISO, NFS when available | Implemented |
-| Debian Live, Kali Live | NFS, otherwise squashfs into RAM | Implemented |
+| Fedora / RHEL family installers (incl. Silverblue) | `inst.repo=` from the ISO, NFS when available | Tested (Silverblue) |
+| Debian Live, Kali Live | NFS, otherwise squashfs into RAM | Tested (Kali) |
 | openSUSE Live | ISO downloaded into RAM (needs about 4 GB) | Experimental, not confirmed |
 | Debian / Kali installer | | Not supported |
 | Anything else | iPXE `sanboot` | Experimental |
