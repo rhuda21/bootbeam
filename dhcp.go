@@ -7,13 +7,15 @@ import (
 	"log"
 	"net"
 	"strings"
+	"sync"
 	"time"
 )
 
 const (
-	dhcpModeProxy  = "proxy"
-	dhcpModeServer = "server"
-	dhcpLeaseTime  = 24 * time.Hour
+	dhcpModeProxy           = "proxy"
+	dhcpModeServer          = "server"
+	dhcpLeaseTime           = 24 * time.Hour
+	dhcpUserClassCustomIPXE = "BootbeamCustom"
 )
 
 type dhcpLease struct {
@@ -204,6 +206,9 @@ func (a *App) handleDHCP(pc net.PacketConn, from net.Addr, p []byte, port int, i
 		return
 	}
 	isPXE := strings.HasPrefix(string(o[60]), "PXEClient")
+	userClass := strings.TrimSpace(string(o[77]))
+	isCustomIPXE := userClass == dhcpUserClassCustomIPXE
+	isIPXE := strings.Contains(userClass, "iPXE")
 	hlen := minDHCP(p[2], 16)
 	mac := macString(p[28 : 28+hlen])
 	mode := a.dhcpMode()
@@ -294,13 +299,30 @@ func (a *App) handleDHCP(pc net.PacketConn, from net.Addr, p []byte, port int, i
 				archName += " (Secure Boot)"
 			}
 			status := "Sent iPXE loader"
-			if bytes.Contains(o[77], []byte("iPXE")) {
+			chain := false
+			if isIPXE && !isCustomIPXE {
+				chain = chainStockIPXE(mac, p[4:8])
+			}
+			switch {
+			case isCustomIPXE:
+				file = fmt.Sprintf("http://%s:%s/boot.ipxe", ifc.IP, a.httpPort)
+				archName = "Custom iPXE"
+				status = "Custom iPXE is loading the menu"
+			case isIPXE && chain:
+				// A stock iPXE (a NIC ROM, QEMU's built-in one) is sent
+				// Bootbeam's own loader once, which then loads the menu.
+				status = "Sending Bootbeam's iPXE to a stock iPXE client"
+			case isIPXE:
+				// The loader it chained into is not the custom build (the
+				// official one has no BootbeamCustom user class), so go on to
+				// the menu instead of sending the loader forever.
 				file = fmt.Sprintf("http://%s:%s/boot.ipxe", ifc.IP, a.httpPort)
 				archName = "iPXE"
 				status = "iPXE is loading the menu"
 			}
 			if reply == 2 {
-				log.Printf("DHCP: PXE request from %s (%s) -> %s", mac, archName, file)
+				log.Printf("DHCP: PXE request from %s (%s, user-class=%q) -> %s",
+					mac, archName, userClass, file)
 			}
 			a.touch("", mac, archName, status, "")
 		}
@@ -401,4 +423,38 @@ func minDHCP(a, b byte) int {
 		return int(a)
 	}
 	return int(b)
+}
+
+// stockChain remembers, per computer, when a stock iPXE was last sent Bootbeam's
+// loader to chain into.
+var stockChain sync.Map // mac -> stockChainEntry
+
+type stockChainEntry struct {
+	xid   [4]byte
+	at    time.Time
+	chain bool
+}
+
+// chainStockIPXE decides whether a stock iPXE client (user class "iPXE") should
+// be sent Bootbeam's loader file. It says yes the first time. When the same
+// computer asks again from a new DHCP exchange within two minutes it is the
+// loader it just chained into, so the answer is no and it gets the menu
+// instead. Packets of one exchange (offer and ack) share a transaction id and
+// get the same answer.
+func chainStockIPXE(mac string, xid []byte) bool {
+	var x [4]byte
+	copy(x[:], xid)
+	now := time.Now()
+	if v, ok := stockChain.Load(mac); ok {
+		e := v.(stockChainEntry)
+		if e.xid == x {
+			return e.chain
+		}
+		if now.Sub(e.at) < 2*time.Minute && e.chain {
+			stockChain.Store(mac, stockChainEntry{xid: x, at: now, chain: false})
+			return false
+		}
+	}
+	stockChain.Store(mac, stockChainEntry{xid: x, at: now, chain: true})
+	return true
 }

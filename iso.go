@@ -173,6 +173,9 @@ func (i *isoFS) readDir(ext, ln uint32) []isoEntry {
 // lookup finds a file by path (case-insensitive). The ISO9660 tree is tried
 // first; the UDF tree (Windows media) is the fallback.
 func (i *isoFS) lookup(p string) (isoEntry, bool) {
+	if strings.EqualFold(strings.Trim(p, "/"), nixImageName) {
+		return i.rawImageEntry(), true
+	}
 	if e, ok := i.lookupISO(p); ok {
 		return e, true
 	}
@@ -268,6 +271,8 @@ type Recipe struct {
 	// Bootbeam appends its own hook to mount the live medium over NFS or fetch
 	// only the root filesystem image over HTTP.
 	ArchHook bool   // mount over NFS or fetch only airootfs.sfs over HTTP
+	SuseNFS  bool   // openSUSE Live: Bootbeam's initrd layer mounts the NFS export in place of the RAM download
+	NixLoop  bool   // NixOS: Bootbeam's initrd layer attaches the ISO from the NFS export as a disk
 	UseNFS   bool   // preferred network transport when the recipe offers NFS
 	HookArgs string // kernel arguments when the hook is on
 	// SMBArgs is the command line for reading the live system from Bootbeam's
@@ -336,9 +341,20 @@ const liveNFSArgs = "boot=live components netboot=nfs nfsroot={NFSHOST}:{NFSEXPO
 // liveNFSNote is what the page shows for live-boot images.
 const liveNFSNote = "Boots straight from Bootbeam's read-only NFS share, so the ISO is not copied into RAM. If the NFS share is off, the squashfs is downloaded into RAM instead. Debian live-boot systems (Debian Live, Kali, Bunsenlabs, MX)."
 
+// openSUSELiveArgs: kiwi-live downloads the ISO with one curl call as soon as
+// its RAM disk appears, and nothing in the kiwi hooks asks dracut to bring the
+// network up. rd.neednet=1 does that, and the curl options make the download
+// wait for the link to come up instead of failing once.
+// openSUSENFSArgs keeps kiwi-live's own http trigger (the RAM disk appearing),
+// but Bootbeam's extra initrd swaps its script for one that mounts the NFS
+// export of the ISO's files instead of downloading the ISO.
+const openSUSENFSArgs = "root=live:http://{NFSHOST}/ rd.neednet=1 ip=dhcp bootbeam.nfsroot={NFSHOST}:{NFSEXPORT}"
+
+const openSUSELiveArgs = "root=live:{ISO} rd.neednet=1 ip=dhcp ramdisk_size=4194304 rd.kiwi.live.curl_options=--retry,90,--retry-all-errors,--retry-delay,2"
+
 // openSUSELiveNote explains the one thing people trip over: the whole ISO is
 // copied into RAM.
-const openSUSELiveNote = "openSUSE live boot downloads the whole ISO into RAM over HTTP (it has no NFS or SMB mode), so give the computer at least 4 GB of memory. Experimental: not yet confirmed to boot."
+const openSUSELiveNote = "With the NFS share on, openSUSE reads its live system from Bootbeam over NFS, so the ISO is not copied into RAM (Bootbeam adds a small initrd layer for this). With the NFS share off, the whole ISO is downloaded into RAM over HTTP, so give the computer at least 4 GB of memory. Experimental."
 
 // isOpenSUSELive recognises an openSUSE live ISO by its volume label, for
 // example "openSUSE_Tumbleweed_KDE_Live": the DVD and network installers share
@@ -676,6 +692,19 @@ func detect(i *isoFS, fallback string) (string, Recipe) {
 		}
 		return name, Recipe{Distro: "Windows", Mode: "wimboot", Wim: wim, Note: wimbootNote}
 
+	case has("nix-store.squashfs"):
+		nx, ok := findNixOS(i)
+		if !ok {
+			return name, Recipe{Distro: "NixOS", Mode: "none", Note: "Couldn't read the kernel and initrd entries from this NixOS ISO's grub.cfg."}
+		}
+		rc := mk("NixOS", nx.kernel, []string{nx.initrd}, nx.args, nixOSNote)
+		if rc.Mode == "linux" {
+			rc.NixLoop = true
+			rc.NFSArgs = nx.args + " " + nixNFSArgs
+			rc.UseNFS = true
+		}
+		return name, rc
+
 	case has("casper/vmlinuz"):
 		rc := mk("Ubuntu / Mint", "casper/vmlinuz",
 			[]string{pick("casper/initrd", "casper/initrd.lz", "casper/initrd.gz")},
@@ -719,10 +748,30 @@ func detect(i *isoFS, fallback string) (string, Recipe) {
 		// the ISO is downloaded into a RAM disk. There is no NFS or SMB mode.
 		// rd.kiwi.live.pxe is left out: it selects the AoE mode, and with it a
 		// test ended in "Failed to mount live ISO device" with an empty RAM disk.
-		return name, mk("openSUSE Live", "boot/x86_64/loader/linux",
+		rc := mk("openSUSE Live", "boot/x86_64/loader/linux",
 			[]string{"boot/x86_64/loader/initrd"},
-			"root=live:{ISO} ramdisk_size=4194304 ip=dhcp",
+			openSUSELiveArgs,
 			openSUSELiveNote)
+		if rc.Mode == "linux" {
+			rc.SuseNFS = true
+			rc.NFSArgs = openSUSENFSArgs
+			rc.UseNFS = true
+		}
+		return name, rc
+
+	case isAlpine(i):
+		if al, ok := findAlpine(i); ok {
+			if al.version != "" {
+				name = "Alpine Linux " + al.version
+			} else {
+				name = "Alpine Linux"
+			}
+			if al.flavor != "lts" {
+				name += " (" + al.flavor + ")"
+			}
+			return name, mk("Alpine Linux", al.kernel, []string{al.initrd}, al.args(), alpineNote)
+		}
+		return name, Recipe{Distro: "Alpine Linux", Mode: "none", Note: "Couldn't find the kernel, initramfs and modloop inside this Alpine ISO."}
 
 	case has("images/pxeboot/vmlinuz"):
 		if has("LiveOS") {
@@ -807,4 +856,66 @@ func detect(i *isoFS, fallback string) (string, Recipe) {
 
 	return name, Recipe{Distro: "Unrecognized", Mode: "sanboot",
 		Note: "Unrecognized image. Added as experimental: it may not boot over the network."}
+}
+
+// ---------- Alpine Linux ----------
+
+// Alpine's standard, extended and virt ISOs share one layout: boot/vmlinuz-<flavor>,
+// boot/initramfs-<flavor>, boot/modloop-<flavor> (the kernel modules as a
+// squashfs) and an apks/<arch>/ package repository. Alpine's network boot
+// (https://wiki.alpinelinux.org/wiki/PXE_boot) is the kernel and initramfs plus
+// ip=dhcp, modloop=<url> and alpine_repo=<url>. The system then runs from RAM
+// (diskless mode). Its initramfs has no NFS or SMB mount for the install medium.
+const alpineNote = "Alpine runs from RAM (allow at least 1 GB, 2 GB is comfortable): the kernel and initramfs come from Bootbeam, and the kernel modules (modloop, about 300 MB) and packages are downloaded over HTTP from inside the ISO. Network cards: the ISO's initramfs only carries virtio-net, so this boots in QEMU/KVM, Proxmox and VirtualBox with a virtio adapter, but not in VMware or on most real hardware yet. There is no NFS or SMB mode."
+
+var alpineVersionRE = regexp.MustCompile(`\d+\.\d+(\.\d+)?`)
+
+type alpineLayout struct {
+	version, flavor, arch string
+	kernel, initrd        string
+	modloop               string
+}
+
+// args builds the kernel arguments; {FILES} is filled in when the image boots.
+func (l alpineLayout) args() string {
+	return "ip=dhcp modules=loop,squashfs alpine_repo={FILES}apks modloop={FILES}" + l.modloop
+}
+
+func isAlpine(i *isoFS) bool {
+	_, ok := i.lookup(".alpine-release")
+	return ok
+}
+
+func findAlpine(i *isoFS) (alpineLayout, bool) {
+	var l alpineLayout
+	// The file is one short line; pull the version number out of it.
+	l.version = alpineVersionRE.FindString(strings.SplitN(i.readFile(".alpine-release", 64), "\n", 2)[0])
+	// Prefer the lts flavor, then any other that has all three files.
+	var flavors []string
+	for _, n := range i.list("boot") {
+		if strings.HasPrefix(n, "vmlinuz-") {
+			flavors = append(flavors, strings.TrimPrefix(n, "vmlinuz-"))
+		}
+	}
+	sort.SliceStable(flavors, func(a, b int) bool { return flavors[a] == "lts" && flavors[b] != "lts" })
+	for _, f := range flavors {
+		k, in, m := "boot/vmlinuz-"+f, "boot/initramfs-"+f, "boot/modloop-"+f
+		_, ok1 := i.lookup(k)
+		_, ok2 := i.lookup(in)
+		_, ok3 := i.lookup(m)
+		if ok1 && ok2 && ok3 {
+			l.flavor, l.kernel, l.initrd, l.modloop = f, k, in, m
+			break
+		}
+	}
+	if l.kernel == "" {
+		return l, false
+	}
+	for _, n := range i.list("apks") {
+		if _, ok := i.lookup("apks/" + n + "/APKINDEX.tar.gz"); ok {
+			l.arch = n
+			break
+		}
+	}
+	return l, l.arch != ""
 }

@@ -731,7 +731,7 @@ func (a *App) addISO(p string, linked bool) (*Image, error) {
 	img := &Image{
 		ID: randHex(4), Name: name, Path: p, Size: st.Size(), Linked: linked,
 		Distro: rc.Distro, Mode: rc.Mode, Kernel: rc.Kernel, Initrds: rc.Initrds,
-		Wim: rc.Wim, HookOK: rc.HookOK, Hook: rc.Hook, ArchHook: rc.ArchHook, HookArgs: rc.HookArgs, Args: rc.Args, SMBArgs: rc.SMBArgs, NFSArgs: rc.NFSArgs, UseNFS: rc.UseNFS, NFSChoiceSet: true, Note: rc.Note, Added: time.Now(),
+		Wim: rc.Wim, HookOK: rc.HookOK, Hook: rc.Hook, ArchHook: rc.ArchHook, SuseNFS: rc.SuseNFS, NixLoop: rc.NixLoop, HookArgs: rc.HookArgs, Args: rc.Args, SMBArgs: rc.SMBArgs, NFSArgs: rc.NFSArgs, UseNFS: rc.UseNFS, NFSChoiceSet: true, Note: rc.Note, Added: time.Now(),
 	}
 	if img.Mode == "wimboot" {
 		img.Arch = windowsArch(iso)
@@ -2109,7 +2109,7 @@ func (a *App) writeImageBoot(b *strings.Builder, im *Image, base string) bool {
 		for _, ir := range im.Initrds {
 			fmt.Fprintf(b, "initrd %s/f/%s/%s || goto failed\n", base, im.ID, ir)
 		}
-		if useHook || useSMB || agentHook || im.ArchHook { // appended last: the kernel unpacks it after the distro's own initrd
+		if useHook || useSMB || agentHook || im.ArchHook || ((im.SuseNFS || im.NixLoop) && nfsHost != "") { // appended last: the kernel unpacks it after the distro's own initrd
 			fmt.Fprintf(b, "initrd %s/hook/%s.cpio || goto failed\n", base, im.ID)
 		}
 		b.WriteString("boot || goto failed\n")

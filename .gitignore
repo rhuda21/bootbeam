@@ -5,7 +5,7 @@ pxe-data/
 *.iso
 *.wim
 
-# Build output. build.sh recreates these.
+# Build output. scripts/build.sh recreates these.
 dist/
 /bootbeam
 /bootbeam.exe

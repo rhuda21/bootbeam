@@ -29,7 +29,7 @@ import (
 //	sb/x86_64/ipxe.efi        the signed iPXE the shim loads (the bundle's snponly.efi)
 //	sb/arm64/...              the same for 64-bit ARM
 //
-// The files come from the build (tools/fetch-ipxe.sh embeds them). A build
+// The files come from the build (scripts/fetch-ipxe.sh embeds them). A build
 // without them downloads the bundle once when the setting is turned on.
 
 // sbBundleURL is the signed bundle published with every iPXE release.
@@ -162,7 +162,7 @@ func (a *App) ensureSecureBoot(download bool) {
 	a.sbBusy = false
 	a.mu.Unlock()
 	if err != nil {
-		log.Printf("Secure Boot: could not get the signed loaders: %v (run tools/fetch-ipxe.sh and rebuild, or copy ipxeboot/x86_64-sb and arm64-sb into %s by hand)", err, root)
+		log.Printf("Secure Boot: could not get the signed loaders: %v (run scripts/fetch-ipxe.sh and rebuild, or copy ipxeboot/x86_64-sb and arm64-sb into %s by hand)", err, root)
 	} else {
 		log.Printf("Secure Boot: signed loaders downloaded")
 	}

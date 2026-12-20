@@ -6,7 +6,7 @@ The long version: how each part works and every setting. The short version is in
 
 Needs Go 1.21+ to build (users of the finished program need nothing):
 
-    go build -o bootbeam .        # or ./build.sh for every platform
+    go build -o bootbeam .        # or ./scripts/build.sh for every platform
     sudo ./bootbeam               # Windows: run bootbeam.exe as Administrator
 
 `bootbeam.exe` embeds the WinPE helper, so rebuild that first when its code
@@ -22,10 +22,10 @@ old Setup media. Both bitnesses are embedded so 32-bit Windows PE works too:
     done
 
 where `GO_OLD` points at a Go 1.10.8 `go` binary (Go 1.10 predates modules and
-`-trimpath`). `./build.sh` uses `GO_OLD` as well and stops with an error if it
+`-trimpath`). `./scripts/build.sh` uses `GO_OLD` as well and stops with an error if it
 is not set.
 
-The Linux live helper (`agent/linux/`) is built too by `./build.sh`, for amd64
+The Linux live helper (`agent/linux/`) is built too by `./scripts/build.sh`, for amd64
 and arm64. It is ordinary cgo-free Go and needs no version pinning; a prebuilt
 copy is in `assets/` for a plain `go build`.
 
@@ -318,12 +318,31 @@ Windows' own file sharing turned on, SMB-selected images use that share
 (`Bootbeam-<image>`); if no SMB share is available, the ISO falls back to RAM
 using casper's own `url=` or the compatibility hook below.
 
-**openSUSE Live (Tumbleweed, Leap, Aeon) - experimental:** recognised from the ISO's
-volume label and booted the way KIWI documents network live boot,
-`root=live:<ISO url> ip=dhcp` (the whole ISO is downloaded into RAM: allow at
-least 4 GB; there is no NFS or SMB mode). Fedora's NFS arguments do not work
-there, and `rd.kiwi.live.pxe` (the AoE mode) failed with an empty RAM disk.
-This recipe has not been confirmed to boot yet.
+**openSUSE Live (Tumbleweed, Leap, Aeon):** recognised from the ISO's volume
+label. With the NFS share on, Bootbeam appends a small initrd layer: it swaps
+KIWI's `kiwi-live-root` step for one that mounts the NFS export (the openSUSE
+initrd already has the NFS client) and builds the live system from it, so
+nothing is copied into RAM. With NFS off, the documented KIWI network boot is
+used instead, `root=live:<ISO url> rd.neednet=1 ip=dhcp`, which downloads the
+whole ISO into a RAM disk (allow at least 4 GB). `rd.kiwi.live.pxe` (the AoE
+mode) is not used: it failed with an empty RAM disk.
+
+**NixOS (graphical and minimal live ISOs) - experimental:** NixOS's systemd
+initrd waits for a disk with the ISO's volume label and then loop-mounts
+`nix-store.squashfs` from it, but has no DHCP client and no NFS or CIFS client.
+Bootbeam reads the first boot entry from `EFI/BOOT/grub.cfg` and adds an initrd
+layer that does the missing part before that wait: a systemd unit runs the
+Linux helper in `nixboot` mode, which loads the NFS client modules (Bootbeam
+reads them from the booting kernel's own modules directory inside
+`nix-store.squashfs`, so they always match), gives the network card the
+address iPXE already obtained (passed on the kernel line as `bootbeam.ip`,
+`bootbeam.mask`, `bootbeam.gw` and `bootbeam.mac`), mounts Bootbeam's NFS
+export and attaches the hidden file `.bootbeam-image.iso` inside it (the ISO
+itself) as a read-only loop device. udev then creates the by-label link and
+NixOS carries on as from a CD. Nothing is copied into RAM. It needs the NFS
+share, and only network cards that NixOS's initrd has drivers for (virtio-net
+and vmxnet3). The helper binary must be rebuilt (`scripts/build-linux-agent.cmd` on Windows, `scripts/build-linux-agent.sh` elsewhere) because
+it gained this mode.
 
 **Fedora Live and ArchBang over NFS:** Fedora Live reads `LiveOS/squashfs.img`
 from the NFS export via dracut's `livenet` (`root=live:nfs://...`), without
@@ -421,7 +440,7 @@ network with strangers on it:
   physical hardware. Shut Windows down fully first and turn BitLocker off.
 - **Menu look:** the colours work everywhere. The logo background needs a
   graphical iPXE: UEFI works with the official loader; for BIOS build your own
-  with `tools/build-ipxe.sh` and copy `undionly.kpxe` into `assets/ipxe/`
+  with `scripts/build-ipxe.sh` and copy `undionly.kpxe` into `assets/ipxe/`
   before `build.sh` (it is then built in), or into `pxe-data/ipxe/` of an
   existing install. Loaders already in `pxe-data/ipxe/` are never
   overwritten; delete one to get the built-in copy back.
@@ -438,7 +457,7 @@ from the iPXE project instead (see https://ipxe.org/secboot). BIOS computers
 are not affected, and if the signed files are not there yet the normal loader
 is still offered.
 
-- The signed files live in `pxe-data/ipxe/sb/<arch>/`. `tools/fetch-ipxe.sh`
+- The signed files live in `pxe-data/ipxe/sb/<arch>/`. `scripts/fetch-ipxe.sh`
   embeds them in the build; otherwise Bootbeam downloads the iPXE release bundle
   once when the setting is first turned on.
 - Windows setup and WinPE work (wimboot is Microsoft-signed). Linux kernels,
@@ -496,3 +515,11 @@ other operating systems you serve belong to their vendors.
 - Not for networks that already run a PXE server (they will conflict).
 
 iPXE and wimboot are GPLv2 programs that `build.sh` fetches from their projects and embeds; this repository does not contain them.
+
+## Loaders and QEMU
+
+**Which iPXE is used:** the loaders built into the program are copied into `pxe-data/ipxe/` on first start, and a file that is already there is never replaced. The official ones are downloaded from boot.ipxe.org only when the build carries no copy. To ship your own, build with `scripts/build-ipxe.sh` and put the results in `assets/ipxe/` before `build.sh` (it keeps files already there). To switch an existing install, delete the old files in `pxe-data/ipxe/`.
+
+**Custom loader handshake:** the loaders from `scripts/build-ipxe.sh` set the DHCP user class `BootbeamCustom`, and Bootbeam answers that class with the menu address. A stock iPXE, such as the one built into QEMU, is first sent Bootbeam's own loader file to chain into. If the loader it chains into is not the custom build (so it still says plain `iPXE`), Bootbeam sends the menu on the second request instead of the loader again.
+
+**QEMU / libvirt inside WSL2:** `scripts/Setup-Bootbeam-WSL.ps1` (run as Administrator) lets virtual machines in WSL reach Bootbeam on Windows. It detects the WSL distribution, the Windows WSL adapter and its address, the WSL uplink and the libvirt network, adds the routes, NAT and forwarding rules, and checks `http://<host>:8080/boot.ipxe`. Run it again after `wsl --shutdown` or a reboot. Parameters override any guess: `-Distro`, `-BootbeamHost`, `-BootbeamPort`, `-GuestIP`, `-LibvirtNetwork`, `-WslUplink`, `-LibvirtBridge`. It needs WSL in NAT mode.

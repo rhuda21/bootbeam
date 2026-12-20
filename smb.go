@@ -5,10 +5,10 @@ package main
 // install.wim. The share is backed by the same ISO reader used by the web
 // server, so nothing is extracted to disk.
 //
-// Deliberately narrow: SMB 2.0.2, no signing, no encryption, no writes, no
-// named pipes. That is all WinPE needs to open and read files. Credentials are
-// accepted rather than verified, because the ISO is already downloadable over
-// the unauthenticated HTTP endpoint; the SMB side does not widen access.
+// Deliberately narrow: SMB 2.0.1/2.0.2, signing enabled but not required, no
+// encryption, no writes, no named pipes. That is all WinPE needs to open and
+// read files. NTLMv2 credentials are checked, though the ISO is also
+// downloadable over the unauthenticated HTTP endpoint.
 
 import (
 	"bytes"
@@ -28,10 +28,16 @@ import (
 )
 
 const (
+	smbDialect200 = 0x0000 // Windows Vista RTM direct SMB2 negotiate
+	smbDialect201 = 0x0201
 	smbDialect202 = 0x0202
 	smbDialect210 = 0x0210
 	smbHeaderSize = 64
 )
+
+const smbDialect201WireRevision = 0x0006
+
+const smbSecuritySigningEnabled = 0x0001
 
 const (
 	smbCmdNegotiate      = 0x0000
@@ -213,14 +219,15 @@ type smbConn struct {
 	srv *smbServer
 	c   net.Conn
 
-	negotiated bool
-	dialect    uint16
-	authStage  int
-	authed     bool
-	sessionID  uint64
-	challenge  [8]byte
-	spnego     bool
-	sessKey    []byte
+	negotiated      bool
+	dialect         uint16
+	dialectRevision uint16 // legacy wire revision for Vista RTM
+	authStage       int
+	authed          bool
+	sessionID       uint64
+	challenge       [8]byte
+	spnego          bool
+	sessKey         []byte
 
 	trees      map[uint32]*isoFS
 	ipc        map[uint32]bool
@@ -430,7 +437,14 @@ func (c *smbConn) handleFrame(frame []byte) error {
 			if cr > 64 {
 				cr = 64
 			}
-			out = append(out, smbResponseFrame(cmd, msgID, treeID, sessID, charge, cr, res, next > 0)...)
+			ch := charge
+			if c.dialect == smbDialect200 || c.dialect == smbDialect201 {
+				ch = 0
+				if cr > 1 {
+					cr = 1
+				}
+			}
+			out = append(out, smbResponseFrame(cmd, msgID, treeID, sessID, ch, cr, res, next > 0)...)
 		}
 		lastTree, lastSess = treeID, sessID
 		if next <= 0 {
@@ -492,21 +506,17 @@ func smbResponseFrame(cmd uint16, msgID uint64, treeID uint32, sessID uint64, ch
 	put32(r[36:], treeID)
 	put64(r[40:], sessID)
 	copy(r[smbHeaderSize:], res.body)
-	for len(r)%8 != 0 {
-		r = append(r, 0)
-	}
 	if compound {
+		for len(r)%8 != 0 {
+			r = append(r, 0)
+		}
 		put32(r[20:], uint32(len(r)))
 	}
 	return r
 }
 
-// smb1Negotiate answers the SMB1 NEGOTIATE probe with SMB2. Windows clients
-// (WinPE included) try SMB1 first on port 445, listing "SMB 2.002" and
-// "SMB 2.???" among the dialects. An SMB2-only server replies to that request
-// with an SMB2 NEGOTIATE response, and the client switches to SMB2 for the rest
-// of the connection. Without this, Windows gives up with "network name is no
-// longer available".
+// smb1Negotiate answers SMB1-style negotiation probes with an SMB2 NEGOTIATE
+// response for the matching SMB2 dialect.
 func (c *smbConn) smb1Negotiate(frame []byte) error {
 	if len(frame) < 35 || frame[4] != 0x72 { // SMB_COM_NEGOTIATE
 		return errors.New("not an SMB1 negotiate")
@@ -520,29 +530,38 @@ func (c *smbConn) smb1Negotiate(frame []byte) error {
 	}
 	buf := frame[35 : 35+bc]
 	var dialects []string
+	dialect := uint16(0)
 	for _, s := range bytes.Split(buf, []byte{0}) {
 		if len(s) > 0 && s[0] == 0x02 {
 			s = s[1:]
 		}
 		if len(s) > 0 {
-			dialects = append(dialects, string(s))
+			name := string(s)
+			dialects = append(dialects, name)
+			switch strings.ToUpper(name) {
+			case "SMB 2.001":
+				if dialect == 0 {
+					dialect = smbDialect201
+					c.dialectRevision = smbDialect201WireRevision
+				}
+			case "SMB 2.002", "SMB 2.???":
+				dialect = smbDialect202
+				c.dialectRevision = 0
+			}
 		}
 	}
 	log.Printf("SMB: SMB1 negotiate probe from %s dialects %q", c.c.RemoteAddr(), dialects)
-	has2 := false
-	for _, d := range dialects {
-		if strings.HasPrefix(strings.ToUpper(d), "SMB 2") {
-			has2 = true
-			break
-		}
-	}
-	if !has2 {
+	if dialect == 0 {
 		return errors.New("client offered no SMB2 dialect")
 	}
 	c.negotiated = true
-	c.dialect = smbDialect202
+	c.dialect = dialect
+	credit := uint16(32)
+	if dialect == smbDialect201 {
+		credit = 1
+	}
 	res := smbResult{body: c.negotiateResponse()}
-	return writeSMBFrame(c.c, smbResponseFrame(smbCmdNegotiate, 0, 0, 0, 0, 32, res, false))
+	return writeSMBFrame(c.c, smbResponseFrame(smbCmdNegotiate, 0, 0, 0, 0, credit, res, false))
 }
 
 func (c *smbConn) dispatch(cmd uint16, body []byte, treeID uint32, sessID uint64, flags uint32, ctx *smbCtx) smbResult {
@@ -595,8 +614,13 @@ func (c *smbConn) dispatch(cmd uint16, body []byte, treeID uint32, sessID uint64
 		return c.ioctl(body, treeID)
 	case smbCmdCancel:
 		return smbResult{skip: true}
-	case smbCmdLock, smbCmdChangeNotify, smbCmdOplockBreak:
-		// A read-only share: locks, change notifications and oplock breaks are
+	case smbCmdLock:
+		// Windows Setup locks INI files (Product.ini, Lang.ini) before reading
+		// them; refusing with STATUS_NOT_SUPPORTED makes Vista RTM fail with
+		// "Windows could not determine the language to use for Setup".
+		return smbResult{body: smbSimple()}
+	case smbCmdChangeNotify, smbCmdOplockBreak:
+		// A read-only share: change notifications and oplock breaks are
 		// refused on purpose, so they are not errors worth logging.
 		res := smbErr(statusNotSupported)
 		res.quiet = true
@@ -643,9 +667,13 @@ func smbCmdName(cmd uint16) string {
 
 func (c *smbConn) negotiate(body []byte) smbResult {
 	if len(body) < 36 {
+		log.Printf("SMB: short NEGOTIATE body from %s: len=%d data=% x",
+			c.c.RemoteAddr(), len(body), body)
 		return smbErr(statusInvalidParameter)
 	}
-	count := int(le16(body[2:]))
+
+	count := int(binary.LittleEndian.Uint16(body[2:4]))
+
 	var ds []string
 	var offered []uint16
 	for i := 0; i < count && 36+2*i+2 <= len(body); i++ {
@@ -663,6 +691,11 @@ func (c *smbConn) negotiate(body []byte) smbResult {
 		return smbErr(statusNotSupported)
 	}
 	c.dialect = dialect
+	if dialect == smbDialect200 {
+		c.dialectRevision = smbDialect201WireRevision
+	} else {
+		c.dialectRevision = 0
+	}
 	c.negotiated = true
 	return smbResult{body: c.negotiateResponse()}
 }
@@ -671,15 +704,17 @@ func (c *smbConn) negotiate(body []byte) smbResult {
 // client offered.
 func pickDialect(offered []uint16) (uint16, bool) {
 	best := uint16(0)
+	found := false
 	for _, d := range offered {
-		if d != smbDialect202 && d != smbDialect210 {
+		if d != smbDialect200 && d != smbDialect201 && d != smbDialect202 && d != smbDialect210 {
 			continue
 		}
-		if d > best {
+		if !found || d > best {
 			best = d
+			found = true
 		}
 	}
-	return best, best != 0
+	return best, found
 }
 
 // negotiateResponse is the SMB2 NEGOTIATE response body, shared by the direct
@@ -688,8 +723,12 @@ func (c *smbConn) negotiateResponse() []byte {
 	blob := smbMechList()
 	b := make([]byte, 64+len(blob))
 	put16(b[0:], 65)
-	put16(b[2:], 0) // signing not required
-	put16(b[4:], c.dialect)
+	put16(b[2:], smbSecuritySigningEnabled)
+	revision := c.dialect
+	if c.dialectRevision != 0 {
+		revision = c.dialectRevision
+	}
+	put16(b[4:], revision)
 	put16(b[6:], 0)
 	copy(b[8:24], c.srv.guid[:])
 	put32(b[24:], 0) // capabilities
@@ -700,7 +739,9 @@ func (c *smbConn) negotiateResponse() []byte {
 	put64(b[48:], filetime(c.srv.start))
 	put16(b[56:], 64+64) // security buffer offset
 	put16(b[58:], uint16(len(blob)))
-	copy(b[64:], blob)
+	if len(blob) > 0 {
+		copy(b[64:], blob)
+	}
 	return b
 }
 
@@ -858,8 +899,10 @@ func derWrap(tag byte, content []byte) []byte {
 func spnegoResp(state byte, token []byte) []byte {
 	var inner []byte
 	inner = append(inner, derWrap(0xa0, []byte{0x0a, 0x01, state})...)
-	oid := []byte{0x06, 0x0a, 0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02, 0x02, 0x0a}
-	inner = append(inner, derWrap(0xa1, oid)...)
+	if state != 0 || token != nil {
+		oid := []byte{0x06, 0x0a, 0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02, 0x02, 0x0a}
+		inner = append(inner, derWrap(0xa1, oid)...)
+	}
 	if token != nil {
 		inner = append(inner, derWrap(0xa2, derWrap(0x04, token))...)
 	}
@@ -963,7 +1006,7 @@ func (c *smbConn) ioctl(body []byte, treeID uint32) smbResult {
 		out := make([]byte, 24)
 		put32(out[0:], 0) // capabilities: no DFS, no large MTU, no leases
 		copy(out[4:20], c.srv.guid[:])
-		put16(out[20:], 0) // signing not required
+		put16(out[20:], smbSecuritySigningEnabled)
 		put16(out[22:], c.dialect)
 		return ioctlResponse(ctl, body[8:24], out)
 	case fsctlQueryNetworkInterfaceInfo:
@@ -1178,7 +1221,10 @@ func (c *smbConn) read(body []byte, flags uint32, ctx *smbCtx) smbResult {
 		length = 1 << 20
 	}
 	buf := make([]byte, length)
-	n, _ := h.rd.ReadAt(buf, offset)
+	n, err := h.rd.ReadAt(buf, offset)
+	if err != nil && !errors.Is(err, io.EOF) {
+		log.Printf("SMB: %s READ %q off=%d len=%d err=%v", c.c.RemoteAddr(), h.path, offset, length, err)
+	}
 	if c.srv.a != nil {
 		c.srv.a.smbRead(c.ip(), h.path, n)
 	}

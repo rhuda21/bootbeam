@@ -6,7 +6,7 @@ One program. No installer, no config files, no dependencies.</p>
 <p align="center">
 <a href="https://github.com/rhuda21/bootbeam/releases/latest">Download</a> ·
 <a href="docs/DETAILS.md">Details</a> ·
-<a href="ISCSI.md">iSCSI</a> ·
+<a href="docs/ISCSI.md">iSCSI</a> ·
 <a href="LICENSE">GPL-3.0</a>
 </p>
 
@@ -106,7 +106,7 @@ Ports below 1024 need Administrator or root. To reach the dashboard from another
 
 **Secure Boot:** in **Settings → UEFI Secure Boot**, tick *Use the Secure Boot compatible loader*. Windows setup works; Linux kernels cannot start under Secure Boot, so the menu greys them out. VMware works; Hyper-V's templates do not trust the right certificates for Windows images.
 
-**Menu background on BIOS:** BIOS computers need a graphical iPXE build to show the picture (UEFI works with the official one). Build it with `tools/build-ipxe.sh`; see [docs/DETAILS.md](docs/DETAILS.md).
+**Menu background on BIOS:** BIOS computers need a graphical iPXE build to show the picture (UEFI works with the official one). Build it with `scripts/build-ipxe.sh`; see [docs/DETAILS.md](docs/DETAILS.md).
 
 ## Security
 
@@ -135,7 +135,7 @@ Needs Go 1.21 or newer.
 
 ```sh
 go build -o bootbeam .     # this computer only
-./build.sh                 # every platform, into dist/
+./scripts/build.sh                 # every platform, into dist/
 ```
 
 `build.sh` also builds the Windows PE helpers, which **must** use Go 1.10.8 (the last release that runs on Vista / XP based WinPE). Set `GO_OLD` to a Go 1.10.8 `go` binary. On Windows without it, `build-linux-agent.cmd` rebuilds only the Linux helper. Details are in [docs/DETAILS.md](docs/DETAILS.md).

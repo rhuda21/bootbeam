@@ -21,6 +21,9 @@ var hookFS embed.FS
 //go:embed hook/archbang-config hook/archbang-nfs hook/archbang-udhcpc
 var archBangHookFS embed.FS
 
+//go:embed hook/opensuse-genrules hook/opensuse-live-root
+var suseHookFS embed.FS
+
 type cpioFile struct {
 	Name string
 	Mode uint32
@@ -53,6 +56,26 @@ func cpioNewc(files []cpioFile) []byte {
 	}
 	write("TRAILER!!!", 0, nil)
 	return b.Bytes()
+}
+
+// cpioNewcTree is cpioNewc with an entry for every parent directory first. The
+// kernel does not create missing parent directories while it unpacks an
+// initramfs; a directory that already exists is kept as it is.
+func cpioNewcTree(files []cpioFile) []byte {
+	var all []cpioFile
+	made := map[string]bool{}
+	for _, f := range files {
+		parts := strings.Split(f.Name, "/")
+		for n := 1; n < len(parts); n++ {
+			d := strings.Join(parts[:n], "/")
+			if !made[d] {
+				made[d] = true
+				all = append(all, cpioFile{Name: d, Mode: 0o040755})
+			}
+		}
+		all = append(all, f)
+	}
+	return cpioNewc(all)
 }
 
 func hookArchive() []byte {
@@ -96,12 +119,46 @@ func archBangHookArchive() []byte {
 	return cpioNewc(files)
 }
 
+// suseHookArchive is the extra initrd for openSUSE Live over NFS. It adds a
+// dracut hook that swaps kiwi-live's udev rule for Bootbeam's script, and that
+// script. Both are plain text, and the NFS client is already in openSUSE's
+// own initrd (modules and mount.nfs), so nothing else is carried.
+func suseHookArchive() []byte {
+	read := func(name string) []byte {
+		data, _ := suseHookFS.ReadFile("hook/" + name)
+		return data
+	}
+	return cpioNewc([]cpioFile{
+		{Name: "var/lib/dracut/hooks/pre-udev/31-bootbeam-live-genrules.sh", Mode: 0o100755, Data: read("opensuse-genrules")},
+		{Name: "usr/sbin/bootbeam-live-root", Mode: 0o100755, Data: read("opensuse-live-root")},
+	})
+}
+
 // /hook/<id>.cpio : the extra initrd for one image.
 func (a *App) hHook(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/hook/"), ".cpio")
-	im, _ := a.findImage(id)
+	im, iso := a.findImage(id)
 	if im == nil {
 		http.NotFound(w, r)
+		return
+	}
+	if im.NixLoop {
+		if iso == nil {
+			http.Error(w, "cannot open the ISO", http.StatusInternalServerError)
+			return
+		}
+		data, err := nixHookArchive(iso)
+		if err != nil {
+			http.Error(w, "NixOS initrd layer: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		a.noteHTTP(r, im, "Loading the NixOS initrd layer")
+		http.ServeContent(w, r, "bootbeam-nixos-hook.cpio", time.Time{}, bytes.NewReader(data))
+		return
+	}
+	if im.SuseNFS {
+		a.noteHTTP(r, im, "Loading the openSUSE NFS initrd layer")
+		http.ServeContent(w, r, "bootbeam-opensuse-hook.cpio", time.Time{}, bytes.NewReader(suseHookArchive()))
 		return
 	}
 	if im.ArchHook {

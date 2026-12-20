@@ -1,0 +1,14 @@
+# Bootbeam: sourced by dracut's pre-udev stage right after kiwi-live's own
+# 30-kiwi-live-genrules.sh. When the boot line carries bootbeam.nfsroot=, the
+# udev rule that kiwi-live made for its RAM disk runs Bootbeam's script instead
+# of kiwi-live-root. Without that argument nothing changes.
+type getarg >/dev/null 2>&1 || . /lib/dracut-lib.sh
+if [ -n "$(getarg bootbeam.nfsroot=)" ]; then
+    bb_rules=/etc/udev/rules.d/99-live-net-kiwi.rules
+    if [ -f "${bb_rules}" ]; then
+        bb_old=/sbin/kiwi-live-root
+        bb_new=/sbin/bootbeam-live-root
+        bb_text=$(cat "${bb_rules}")
+        printf '%s\n' "${bb_text//"${bb_old}"/${bb_new}}" > "${bb_rules}"
+    fi
+fi

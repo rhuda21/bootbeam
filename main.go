@@ -86,6 +86,8 @@ type Image struct {
 	HookOK   bool     `json:"hookOk"`
 	Hook     bool     `json:"hook"`
 	ArchHook bool     `json:"archHook,omitempty"`
+	SuseNFS  bool     `json:"suseNfs,omitempty"`
+	NixLoop  bool     `json:"nixLoop,omitempty"`
 	HookArgs string   `json:"hookArgs,omitempty"`
 	Kernel   string   `json:"kernel"`
 	Initrds  []string `json:"initrds"`
@@ -536,6 +538,30 @@ func newApp(dir, port string) (*App, error) {
 			}
 		}
 	}
+	// openSUSE live images imported before the network was requested
+	// (rd.neednet=1) keep the old arguments, so replace them once.
+	for _, im := range a.st.Images {
+		if im.Mode == "linux" && strings.Contains(im.Args, "root=live:") &&
+			strings.Contains(im.Args, "ramdisk_size=") && !strings.Contains(im.Args, "rd.neednet=") &&
+			!strings.Contains(im.Args, "rd.live.image") {
+			im.Args = openSUSELiveArgs
+			changed = true
+		}
+	}
+	// openSUSE Live images added before the NFS route existed.
+	for _, im := range a.st.Images {
+		if im.Mode != "linux" || im.SuseNFS || im.Distro != "openSUSE Live" {
+			continue
+		}
+		im.SuseNFS = true
+		im.NFSArgs = openSUSENFSArgs
+		if !im.NFSChoiceSet {
+			im.UseNFS = true
+			im.NFSChoiceSet = true
+		}
+		im.Note = openSUSELiveNote
+		changed = true
+	}
 	// Debian-style live systems (live-boot) read their files over NFS, so the
 	// "download the squashfs into RAM" note is no longer the whole story for
 	// images that were added before the NFS export existed.
@@ -639,6 +665,8 @@ func newApp(dir, port string) (*App, error) {
 		im.HookOK = rc.HookOK
 		im.Hook = rc.Hook
 		im.ArchHook = rc.ArchHook
+		im.SuseNFS = rc.SuseNFS
+		im.NixLoop = rc.NixLoop
 		im.HookArgs = rc.HookArgs
 		im.Args = rc.Args
 		im.SMBArgs = rc.SMBArgs

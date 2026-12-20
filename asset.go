@@ -41,7 +41,7 @@ var linuxAgentARM64 []byte
 var memdiskImage []byte
 
 // ipxeAssets holds the iPXE loaders and wimboot that build.sh fetched into
-// assets/ipxe (tools/fetch-ipxe.sh). ensureIPXE copies any that are missing
+// assets/ipxe (scripts/fetch-ipxe.sh). ensureIPXE copies any that are missing
 // into the data folder, so no download is needed at run time. A build without
 // them still works: those files are downloaded on first start instead.
 //

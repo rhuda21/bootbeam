@@ -1,0 +1,70 @@
+#!/bin/bash
+# Bootbeam: openSUSE live boot with the live medium read from Bootbeam's
+# read-only NFS export, so the ISO is not copied into RAM. It follows
+# kiwi-live-root step by step (same overlay, same squashfs container, same
+# root image) and only replaces "download the ISO into /dev/ram0 and mount it"
+# with "mount the NFS export of the ISO's files where the ISO would be".
+type getarg >/dev/null 2>&1 || . /lib/dracut-lib.sh
+type mountIso >/dev/null 2>&1 || . /lib/kiwi-live-lib.sh
+
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+say() {
+    echo "Bootbeam: $*" >/dev/console 2>/dev/null
+    echo "Bootbeam: $*" >/dev/kmsg 2>/dev/null
+}
+
+have_net() {
+    local i rest
+    while read -r i rest; do
+        [ "${i}" = "Iface" ] && continue
+        [ "${i}" != "lo" ] && return 0
+    done < /proc/net/route
+    return 1
+}
+
+setupDebugMode
+initialize
+loadKernelModules
+
+nfs=$(getarg bootbeam.nfsroot=)
+[ -n "${nfs}" ] || die "Bootbeam: no NFS share was given"
+
+for m in sunrpc lockd nfs nfsv3; do
+    modprobe -q "${m}" 2>/dev/null
+done
+
+n=0
+until have_net; do
+    n=$((n + 1))
+    if [ "${n}" -gt 180 ]; then
+        die "Bootbeam: the network did not come up"
+    fi
+    sleep 1
+done
+say "network is up, mounting ${nfs}"
+
+overlay_base=$(getOverlayBaseDirectory)
+iso_mount_point="${overlay_base}/live"
+mkdir -m 0755 -p "${iso_mount_point}"
+
+n=0
+until mount -t nfs -o ro,vers=3,proto=tcp,nolock "${nfs}" "${iso_mount_point}"; do
+    n=$((n + 1))
+    if [ "${n}" -gt 30 ]; then
+        die "Bootbeam: could not mount ${nfs}"
+    fi
+    sleep 2
+done
+say "mounted ${nfs} over NFS"
+
+initGlobalOptions
+prepareTemporaryOverlay
+
+container_mount_point=$(
+    mountCompressedContainerFromIso "${iso_mount_point}"
+)
+mountReadOnlyRootImageFromContainer "${container_mount_point}"
+
+need_shutdown
+exit 0

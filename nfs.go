@@ -610,6 +610,9 @@ func (s *nfsServer) target(id, path string) (nfsTarget, uint32) {
 func (s *nfsServer) children(t nfsTarget) []isoEntry {
 	kids := t.iso.smbChildren(t.ent)
 	out := append([]isoEntry(nil), kids...)
+	if t.im.NixLoop && t.path == "" {
+		out = append(out, t.iso.rawImageEntry()) // NixOS: the ISO file itself, for the initrd to attach as a disk
+	}
 	sort.SliceStable(out, func(i, j int) bool {
 		return strings.ToLower(out[i].name) < strings.ToLower(out[j].name)
 	})

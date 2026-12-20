@@ -62,6 +62,15 @@ var (
 )
 
 func main() {
+	// ArchBang's initrd hook uses the same static binary to mount Bootbeam's
+	// NFS export before archiso starts. Handle that mode before the normal
+	// helper's flags and registration loop.
+	if len(os.Args) > 1 && os.Args[1] == "nfsmount" {
+		os.Exit(runNFSMount(os.Args[2:]))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "nixboot" {
+		os.Exit(runNixBoot())
+	}
 	flag.Parse()
 	log.SetFlags(log.Ltime)
 	log.SetPrefix("bootbeam-agent: ")

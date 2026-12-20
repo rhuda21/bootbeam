@@ -19,10 +19,10 @@ jobs:
           tar -xzf "$RUNNER_TEMP/go1108.tgz" -C "$RUNNER_TEMP/go1108"
           echo "GO_OLD=$RUNNER_TEMP/go1108/go/bin/go" >> "$GITHUB_ENV"
       - name: Build everything
-        run: sh build.sh
+        run: sh scripts/build.sh
       - name: Vet
         run: go vet ./...
       - name: Test
         run: go test ./...
       - name: Test the WinPE helper's portable code
-        run: sh tools/test-agent.sh
+        run: sh scripts/test-agent.sh

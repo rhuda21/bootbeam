@@ -10,7 +10,8 @@
 # airootfs.sfs into a tmpfs at the same place.
 
 say() {
-    echo "Bootbeam: $*" >/dev/kmsg 2>/dev/null || echo "Bootbeam: $*" >/dev/console
+    echo "Bootbeam: $*" >/dev/kmsg 2>/dev/null
+    echo "Bootbeam: $*" >/dev/console 2>/dev/null
 }
 
 wait_nic() {
