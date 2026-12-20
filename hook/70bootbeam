@@ -1,0 +1,136 @@
+#!/bin/sh
+# Bootbeam: install the remote helper into the live system before it starts.
+# It runs inside the initramfs at the casper-bottom stage (Ubuntu, Mint) or the
+# live-bottom stage (Debian Live, Kali, MX, ... = live-boot), when the live
+# system's writable overlay is already mounted on /root. Writing there makes
+# the helper (and its service) appear in the booted system without changing
+# anything inside the ISO.
+CMDLINE="$(cat /proc/cmdline 2>/dev/null)"
+SRV=""
+KEY=""
+IMG=""
+for w in $CMDLINE; do
+	case "$w" in
+	bootbeam.agent=*) SRV="${w#bootbeam.agent=}" ;;
+	bootbeam.agentkey=*) KEY="${w#bootbeam.agentkey=}" ;;
+	bootbeam.image=*) IMG="${w#bootbeam.image=}" ;;
+	esac
+done
+[ -n "$SRV" ] || exit 0
+[ -d /root/etc ] || exit 0
+
+say() { echo "Bootbeam: $*" >/dev/console 2>&1 || echo "Bootbeam: $*"; }
+
+fetch() {
+	if command -v wget >/dev/null 2>&1; then
+		wget -O "$2" "$1"
+	elif command -v curl >/dev/null 2>&1; then
+		curl -fsL -o "$2" "$1"
+	elif command -v busybox >/dev/null 2>&1 && busybox wget --help >/dev/null 2>&1; then
+		busybox wget -O "$2" "$1"
+	else
+		return 127
+	fi
+}
+
+ARCH=amd64
+case "$(uname -m)" in
+x86_64 | amd64) ARCH=amd64 ;;
+aarch64 | arm64) ARCH=arm64 ;;
+*)
+	say "no remote helper for this architecture"
+	exit 0
+	;;
+esac
+
+BIN=/usr/local/sbin/bootbeam-agent
+# The live system is mounted at /root here; after switch_root its paths start
+# at /, so the service must use $BIN, while the files are written to /root$BIN.
+ROOT=/root
+mkdir -p "$ROOT/usr/local/sbin" || exit 0
+
+# 1. The helper travels inside the hook (64-bit x86), so no download is needed.
+#    Anything else is fetched, which needs wget or curl in the initrd.
+if [ -f "/bootbeam-agent-$ARCH" ]; then
+	cp "/bootbeam-agent-$ARCH" "$ROOT$BIN" || {
+		say "could not copy the remote helper (booting without it)"
+		exit 0
+	}
+else
+	try=0
+	until fetch "$SRV/linuxagent?arch=$ARCH" "$ROOT$BIN"; do
+		rm -f "$ROOT$BIN"
+		try=$((try + 1))
+		if [ "$try" -ge 15 ]; then
+			say "could not download the remote helper (booting without it)"
+			exit 0
+		fi
+		sleep 2
+	done
+fi
+chmod 755 "$ROOT$BIN" || exit 0
+
+# 2. Start it at boot. Most live systems run systemd; MX Linux (default),
+#    Devuan and a few others use sysvinit.
+SYSD=1
+INIT="$(readlink "$ROOT/sbin/init" 2>/dev/null)"
+case "$INIT" in
+*systemd*) SYSD=1 ;;
+"")
+	if [ ! -e "$ROOT/lib/systemd/systemd" ] && [ ! -e "$ROOT/usr/lib/systemd/systemd" ]; then SYSD=0; fi
+	;;
+*) SYSD=0 ;;
+esac
+
+if [ "$SYSD" = 1 ]; then
+	mkdir -p "$ROOT/etc/systemd/system/multi-user.target.wants"
+	cat > "$ROOT/etc/systemd/system/bootbeam-agent.service" <<UNIT
+[Unit]
+Description=Bootbeam remote helper
+After=display-manager.service network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=$BIN -server $SRV -key $KEY -image $IMG
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+	ln -sf ../bootbeam-agent.service "$ROOT/etc/systemd/system/multi-user.target.wants/bootbeam-agent.service"
+	say "remote helper installed"
+else
+	mkdir -p "$ROOT/etc/init.d"
+	cat > "$ROOT/etc/init.d/bootbeam-agent" <<SYSV
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          bootbeam-agent
+# Required-Start:    \$remote_fs \$network
+# Required-Stop:
+# Default-Start:     2 3 4 5
+# Default-Stop:
+# Short-Description: Bootbeam remote helper
+### END INIT INFO
+case "\$1" in
+start)
+	(
+		while true; do
+			$BIN -server $SRV -key $KEY -image $IMG >>/var/log/bootbeam-agent.log 2>&1
+			sleep 5
+		done
+	) >/dev/null 2>&1 &
+	;;
+stop)
+	pkill -f "$BIN" 2>/dev/null
+	;;
+esac
+exit 0
+SYSV
+	chmod 755 "$ROOT/etc/init.d/bootbeam-agent"
+	for n in 2 3 4 5; do
+		mkdir -p "$ROOT/etc/rc$n.d"
+		ln -sf ../init.d/bootbeam-agent "$ROOT/etc/rc$n.d/S99bootbeam-agent"
+	done
+	say "remote helper installed (sysvinit)"
+fi

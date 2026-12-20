@@ -1,0 +1,58 @@
+#!/bin/sh
+# Bootbeam compatibility hook, step 1.
+# The kernel runs this (rdinit=/bootbeam-init) instead of /init. It starts the
+# downloader in the background and hands over to the distro's real /init, which
+# keeps working normally (starts udev, loads drivers, then looks for the live
+# medium - which our downloader makes appear as a loop device).
+export PATH=/sbin:/usr/sbin:/bin:/usr/bin:/usr/local/sbin:/usr/local/bin:$PATH
+# The distro's initrd does not contain /proc, /sys or /dev; its init creates
+# them. They are needed here to read the command line and to talk to the
+# console, so make them first.
+mkdir -p /proc /sys /dev
+mount -t proc proc /proc 2>/dev/null
+mount -t sysfs sysfs /sys 2>/dev/null
+mount -t devtmpfs devtmpfs /dev 2>/dev/null
+CMDLINE="$(cat /proc/cmdline 2>/dev/null)"
+# Booting Linux from the read-only SMB share (no ISO copy in RAM): casper
+# mounts the share itself with mount.cifs after reading the netboot= / nfsroot=
+# arguments, but it takes the mount options from NFSOPTS and never parses them
+# from the command line. /init and everything it starts (casper included)
+# inherit exported variables, so the options are put in the environment here.
+case " $CMDLINE " in
+*bootbeam.cifsopts=*)
+	for w in $CMDLINE; do
+		case "$w" in
+		bootbeam.cifsopts=*) export NFSOPTS="-o${w#bootbeam.cifsopts=}" ;;
+		esac
+	done
+	echo "Bootbeam: the live system will be read from the network share" >/dev/console
+	;;
+esac
+# Downloading the ISO into RAM (fallback for initrds that cannot mount SMB).
+case " $CMDLINE " in
+*bootbeam.iso=*) /bootbeam-fetch >/dev/console 2>&1 </dev/null & ;;
+esac
+# The Linux live helper: the initramfs only runs the scripts listed in
+# /scripts/<stage>/ORDER, and that list is fixed by the distro. Add our
+# installer to it instead of relying on the filename, which would never run.
+# The stage is casper-bottom on Ubuntu / Mint and live-bottom on Debian Live,
+# Kali, MX and other live-boot systems; both run once the live system's
+# writable overlay is mounted on /root. Everything here happens in the
+# initramfs memory, so the ISO is untouched.
+if [ -f /bootbeam-live-agent ]; then
+	STAGE=""
+	if [ -d /scripts/casper-bottom ]; then
+		STAGE=casper-bottom
+	elif [ -d /scripts/live-bottom ]; then
+		STAGE=live-bottom
+	fi
+	if [ -n "$STAGE" ]; then
+		cp /bootbeam-live-agent "/scripts/$STAGE/70bootbeam"
+		chmod 755 "/scripts/$STAGE/70bootbeam"
+		if ! grep -q '70bootbeam' "/scripts/$STAGE/ORDER" 2>/dev/null; then
+			echo "/scripts/$STAGE/70bootbeam \"\$@\"" >>"/scripts/$STAGE/ORDER"
+		fi
+		echo "Bootbeam: the live desktop helper will be installed before the desktop starts" >/dev/console
+	fi
+fi
+exec /init "$@"

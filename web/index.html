@@ -1,0 +1,551 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0e0f21">
+<meta name="color-scheme" content="light dark">
+<title>Bootbeam</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 512 512%22%3E%3Cdefs%3E%3ClinearGradient id=%22g%22 x1=%220%22 y1=%220%22 x2=%221%22 y2=%221%22%3E%3Cstop offset=%220%22 stop-color=%22%235B3DF5%22/%3E%3Cstop offset=%221%22 stop-color=%22%230EA5E9%22/%3E%3C/linearGradient%3E%3ClinearGradient id=%22gb%22 x1=%220%22 y1=%221%22 x2=%220%22 y2=%220%22%3E%3Cstop offset=%220%22 stop-color=%22%23fff%22/%3E%3Cstop offset=%221%22 stop-color=%22%23fff%22 stop-opacity=%220%22/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width=%22512%22 height=%22512%22 rx=%22116%22 fill=%22url(%23g)%22/%3E%3Cpath d=%22M238 280L150 48H362L274 280Z%22 fill=%22url(%23gb)%22 opacity=%22.85%22/%3E%3Cpath d=%22M336.3 219.7A108 108 0 1 1 175.7 219.7%22 fill=%22none%22 stroke=%22%23fff%22 stroke-width=%2234%22 stroke-linecap=%22round%22/%3E%3Ccircle cx=%22256%22 cy=%22292%22 r=%2230%22 fill=%22%23fff%22/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- icon sprite -->
+<svg class="sprite" width="0" height="0" aria-hidden="true">
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/></symbol>
+  <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></symbol>
+  <symbol id="i-disc" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></symbol>
+  <symbol id="i-drive" viewBox="0 0 24 24"><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M3 13l3-8h12l3 8M7 16.5h.01M11 16.5h.01"/></symbol>
+  <symbol id="i-activity" viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9L7 7M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a1 1 0 001 1h14a1 1 0 001-1v-3"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18h.01"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z"/></symbol>
+  <symbol id="i-chip" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="i-win" viewBox="0 0 24 24"><path d="M3 5l8-1v7H3zM13 3.8L21 3v8h-8zM3 13h8v7l-8-1zM13 13h8v8l-8-1z"/></symbol>
+  <symbol id="i-penguin" viewBox="0 0 24 24"><path d="M12 2.5c-3.2 0-5.2 3-5.2 7.1 0 2.1.6 3.8 1.7 5.2C6 16 4.5 17.5 4.5 19.3c0 1.5 3.3 2.2 7.5 2.2s7.5-.7 7.5-2.2c0-1.8-1.5-3.3-4-4.5 1.1-1.4 1.7-3.1 1.7-5.2 0-4.1-2-7.1-5.2-7.1z" fill="currentColor" stroke="none"/><path d="M8.1 15.8c1.2-.8 2.5-1.1 3.9-1.1s2.7.3 3.9 1.1c-.8 2-2.1 3.2-3.9 3.2s-3.1-1.2-3.9-3.2z" fill="white" stroke="none"/><circle cx="9.8" cy="9.1" r=".85" fill="white" stroke="none"/><circle cx="14.2" cy="9.1" r=".85" fill="white" stroke="none"/><path d="M10.5 11.4l1.5 1.1 1.5-1.1" fill="none" stroke="#f59e0b" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-term" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 10l3 2-3 2M12 15h5"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></symbol>
+  <symbol id="i-net" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></symbol>
+  <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3v9"/><path d="M6.4 6.6a8 8 0 1011.2 0"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/></symbol>
+  <symbol id="i-share" viewBox="0 0 24 24"><circle cx="6" cy="12" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.2 10.8l7.6-3.6M8.2 13.2l7.6 3.6"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></symbol>
+  <symbol id="i-screen" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4M9 10l2 2 4-4"/></symbol>
+</svg>
+
+<header class="topbar">
+  <button class="iconbtn onrail" id="menuBtn" type="button" aria-label="Open menu" aria-controls="rail" aria-expanded="false"><svg class="ico lg"><use href="#i-menu"/></svg></button>
+  <a class="brand" href="#/overview" aria-label="Bootbeam overview">
+    <svg viewBox="0 0 512 512" aria-hidden="true"><defs><linearGradient id="lgt" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5B3DF5"/><stop offset="1" stop-color="#0EA5E9"/></linearGradient><linearGradient id="lgtb" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient></defs><rect width="512" height="512" rx="116" fill="url(#lgt)"/><path d="M238 280L150 48H362L274 280Z" fill="url(#lgtb)" opacity=".85"/><path d="M336.3 219.7A108 108 0 1 1 175.7 219.7" fill="none" stroke="#fff" stroke-width="34" stroke-linecap="round"/><circle cx="256" cy="292" r="30" fill="#fff"/></svg>
+    <b>Boot<i>beam</i></b>
+  </a>
+  <label class="power" title="Start or stop the network boot server">
+    <span id="powerTopText">Server off</span>
+    <span class="switch"><input type="checkbox" id="powerTop" aria-label="Network boot server"><span class="track"></span></span>
+  </label>
+</header>
+<div class="scrim" id="scrim"></div>
+
+<div class="app">
+  <aside class="rail" id="rail">
+    <div class="railtop">
+    <a class="brand" href="#/overview" aria-label="Bootbeam overview">
+      <svg viewBox="0 0 512 512" aria-hidden="true"><defs><linearGradient id="lgr" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5B3DF5"/><stop offset="1" stop-color="#0EA5E9"/></linearGradient><linearGradient id="lgrb" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient></defs><rect width="512" height="512" rx="116" fill="url(#lgr)"/><path d="M238 280L150 48H362L274 280Z" fill="url(#lgrb)" opacity=".85"/><path d="M336.3 219.7A108 108 0 1 1 175.7 219.7" fill="none" stroke="#fff" stroke-width="34" stroke-linecap="round"/><circle cx="256" cy="292" r="30" fill="#fff"/></svg>
+      <b>Boot<i>beam</i></b>
+    </a>
+    <button class="iconbtn onrail railclose" id="railClose" type="button" aria-label="Close menu"><svg class="ico lg"><use href="#i-x"/></svg></button>
+    </div>
+    <nav id="nav" aria-label="Sections">
+      <a class="navlink" href="#/overview" data-view="overview"><svg class="ico"><use href="#i-home"/></svg>Overview</a>
+      <a class="navlink" href="#/computers" data-view="computers"><svg class="ico"><use href="#i-monitor"/></svg>Computers<span class="tag" id="tagComputers" hidden></span></a>
+      <a class="navlink" href="#/images" data-view="images"><svg class="ico"><use href="#i-disc"/></svg>Images<span class="tag" id="tagImages" hidden></span></a>
+      <div class="navsep">Network</div>
+      <a class="navlink" href="#/dhcp" data-view="dhcp"><svg class="ico"><use href="#i-net"/></svg>DHCP<span class="tag" id="tagDhcp" hidden></span></a>
+      <div class="navsep">File sharing</div>
+      <a class="navlink" href="#/smb" data-view="smb"><svg class="ico"><use href="#i-folder"/></svg>SMB<span class="tag" id="tagSmb" hidden></span></a>
+      <a class="navlink" href="#/nfs" data-view="nfs"><svg class="ico"><use href="#i-share"/></svg>NFS<span class="tag" id="tagNfs" hidden></span></a>
+      <a class="navlink" href="#/iscsi" data-view="iscsi"><svg class="ico"><use href="#i-layers"/></svg>iSCSI<span class="tag" id="tagIscsi" hidden></span></a>
+      <a class="navlink" href="#/disks" data-view="disks"><svg class="ico"><use href="#i-drive"/></svg>Disks<span class="tag" id="tagDisks" hidden></span></a>
+      <a class="navlink" href="#/drivers" data-view="drivers"><svg class="ico"><use href="#i-chip"/></svg>Drivers<span class="tag" id="tagDrivers" hidden></span></a>
+      <div class="navsep">System</div>
+      <a class="navlink" href="#/status" data-view="status"><svg class="ico"><use href="#i-activity"/></svg>Status<span class="tag warn" id="tagStatus" hidden>!</span></a>
+      <a class="navlink" href="#/activity" data-view="activity"><svg class="ico"><use href="#i-list"/></svg>Activity</a>
+      <a class="navlink" href="#/settings" data-view="settings"><svg class="ico"><use href="#i-gear"/></svg>Settings<span class="tag warn" id="tagSettings" hidden>!</span></a>
+    </nav>
+    <div class="railfoot">
+      <div class="powercard">
+        <div class="powerrow">
+          <strong id="powerTitle">Server off</strong>
+          <label class="switch" title="Start or stop the network boot server">
+            <input type="checkbox" id="power" aria-label="Network boot server">
+            <span class="track"></span>
+          </label>
+        </div>
+        <div class="powerline" id="powerLine">Turn it on to let other computers boot from this one.</div>
+      </div>
+    </div>
+  </aside>
+
+  <div class="content">
+    <main>
+      <div id="banner" class="banner" role="alert" hidden></div>
+
+      <!-- Overview -->
+      <section class="page" id="page-overview" hidden>
+        <div class="pagehead">
+          <div><h1>Overview</h1><p>Everything Bootbeam is doing right now, at a glance.</p></div>
+        </div>
+        <div class="tiles" id="tiles"></div>
+        <div class="grid2">
+          <div class="stack">
+            <div class="card"><div class="cardhead"><h2>Live now</h2><span class="count" id="liveCount">0</span></div><div id="liveList"></div></div>
+            <div class="card"><div class="cardhead"><h2>Services</h2><a class="link small" href="#/status">Details</a></div><div class="services" id="services"></div></div>
+          </div>
+          <div class="stack">
+            <div class="card"><div class="cardhead"><h2>Next boot</h2></div><div id="nextBootBox" class="flow"></div></div>
+            <div class="card"><div class="cardhead"><h2>Recent activity</h2><a class="link small" href="#/activity">See all</a></div><div class="feed" id="recentFeed"></div></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Computers -->
+      <section class="page" id="page-computers" hidden>
+        <div class="pagehead">
+          <div><h1>Computers</h1><p>Every computer that has network booted from this one, what it is doing, and how far along it is.</p></div>
+        </div>
+        <div class="split" id="split">
+          <div class="listcol">
+            <div class="search"><svg class="ico"><use href="#i-search"/></svg><input type="text" id="cSearch" placeholder="Search by IP, MAC or image" aria-label="Search computers" autocomplete="off"></div>
+            <div class="clist" id="clist"></div>
+          </div>
+          <div class="detailcol" id="cdetail"></div>
+        </div>
+      </section>
+
+      <!-- Images -->
+      <section class="page" id="page-images" hidden>
+        <div class="pagehead">
+          <div><h1>Images</h1><p>ISO files that computers can boot. Drop an ISO anywhere on this page to add it. Drag cards to change the boot menu order.</p></div>
+        </div>
+        <button class="drop" id="drop" type="button">
+          <span class="bubble"><svg class="ico lg"><use href="#i-upload"/></svg></span>
+          <span><strong>Drop ISO files here, or click to choose</strong><span class="sub">Linux live ISOs and Windows 7/10/11 installers. Files stay on this computer.</span></span>
+        </button>
+        <input type="file" id="file" accept=".iso" multiple hidden>
+        <div class="inputrow">
+          <input type="text" id="pathInput" placeholder="Or type the full path of an ISO already on this computer" aria-label="Path of an ISO" autocomplete="off">
+          <button class="btn ghost" id="pathBtn" type="button">Add by path</button>
+        </div>
+        <div class="imgfilters">
+          <div class="search imgsearch"><svg class="ico"><use href="#i-search"/></svg><input type="text" id="imgSearch" placeholder="Search images by name, distro or kind" aria-label="Search images" autocomplete="off"></div>
+          <select id="imgType" aria-label="Filter images by type">
+            <option value="">All types</option>
+            <option value="windows">Windows installers</option>
+            <option value="xp">Windows 2000/XP/2003</option>
+            <option value="linux">Linux live systems</option>
+            <option value="other">Other or unsupported</option>
+          </select>
+          <select id="imgSource" aria-label="Filter images by where they read files from">
+            <option value="">Any file source</option>
+            <option value="smb">SMB share</option>
+            <option value="nfs">NFS share</option>
+            <option value="ram">Copied into RAM</option>
+            <option value="direct">Direct HTTP</option>
+            <option value="none">No source</option>
+          </select>
+          <button class="btn ghost sm" id="imgClearFilters" type="button" hidden>Clear filters</button>
+          <span class="count" id="imgCount"></span>
+        </div>
+        <p class="hint imgorderhint" id="imgOrderHint" hidden>Drag a card by its handle, or use its arrows, to change the order of the boot menu.</p>
+        <div class="imgs" id="images"></div>
+      </section>
+
+      <!-- DHCP -->
+      <section class="page" id="page-dhcp" hidden>
+        <div class="pagehead">
+          <div><h1>DHCP</h1><p>How other computers get their IP address on the boot network. proxyDHCP keeps your router in charge; full DHCP lets Bootbeam lease addresses from its own pool.</p></div>
+        </div>
+        <div class="stack">
+          <div class="card" id="dhcpHero"></div>
+          <div class="card">
+            <div class="cardhead"><h2>Mode</h2></div>
+            <label class="field">Address assignment
+              <select id="dhcpMode">
+                <option value="proxy">proxyDHCP — keep using your router for IP addresses</option>
+                <option value="server">Full DHCP server — Bootbeam leases IP addresses</option>
+              </select>
+            </label>
+            <p class="hint" id="dhcpModeHint">ProxyDHCP is the default. Your router continues to assign client addresses.</p>
+          </div>
+          <div class="card">
+            <div class="cardhead"><h2>Full DHCP settings</h2></div>
+            <p class="sub">Leave a field empty to keep the automatic value from the selected network connection. These options apply to the full DHCP server only; proxyDHCP never hands out addresses.</p>
+            <form id="dhcpForm" class="formgrid">
+              <label class="field">First pool address<input id="dhcpPoolStart" type="text" placeholder="Auto (e.g. 192.168.1.2)" autocomplete="off" spellcheck="false"></label>
+              <label class="field">Last pool address<input id="dhcpPoolEnd" type="text" placeholder="Auto (e.g. 192.168.1.254)" autocomplete="off" spellcheck="false"></label>
+              <label class="field">Gateway (router)<input id="dhcpGateway" type="text" placeholder="Auto — this computer" autocomplete="off" spellcheck="false"></label>
+              <label class="field">DNS servers (comma separated)<input id="dhcpDns" type="text" placeholder="Auto — this computer" autocomplete="off" spellcheck="false"></label>
+              <label class="field">Lease time (minutes)<input id="dhcpLeaseMins" type="number" min="1" max="525600" step="1" placeholder="Auto — 1440 (24 hours)"></label>
+              <label class="field">Domain name (optional)<input id="dhcpDomain" type="text" placeholder="e.g. lan" autocomplete="off" spellcheck="false"></label>
+              <div class="dactions span-all">
+                <button class="btn" type="submit">Save DHCP settings</button>
+                <button class="btn ghost" type="button" id="dhcpReset">Reset to automatic</button>
+              </div>
+            </form>
+            <p class="hint" id="dhcpFormHint">Use <span class="mono">none</span> for Gateway or DNS to leave that option out of the reply. The pool must sit inside the selected connection's subnet and cannot include this computer's address, the gateway or a DNS server. Full DHCP does not route internet traffic on its own; clients use the gateway you set here.</p>
+          </div>
+          <div class="card">
+            <div class="cardhead"><h2>Effective settings</h2><span class="pill" id="dhcpCustomPill">Automatic</span></div>
+            <p class="sub">What clients are offered right now on each selected network connection.</p>
+            <div id="dhcpIfaces"></div>
+          </div>
+          <div class="card">
+            <div class="cardhead"><h2>Active leases</h2><span class="count" id="dhcpLeaseCount">0</span></div>
+            <div id="dhcpLeases" class="flow"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SMB -->
+      <section class="page" id="page-smb" hidden>
+        <div class="pagehead">
+          <div><h1>SMB</h1><p>Windows file sharing. Windows Setup, and some Linux live systems, read their files from an SMB share on this computer.</p></div>
+        </div>
+        <div class="stack">
+          <div class="card" id="smbHero"></div>
+          <div class="grid2">
+            <div class="card"><div class="cardhead"><h2>Shares</h2><span class="count" id="smbShareCount">0</span></div><div id="smbShares"></div></div>
+            <div class="card"><div class="cardhead"><h2>Computers using SMB</h2><span class="count" id="smbUserCount">0</span></div><div id="smbUsers"></div></div>
+          </div>
+          <div class="card flow" id="smbWin" hidden></div>
+          <div class="card">
+            <div class="cardhead"><h2>Troubleshooting</h2></div>
+            <details class="fold"><summary>WinPE says "System error 1326" or "logon failure"</summary><div class="body"><p>The user name or password WinPE used was rejected. Bootbeam fills these in automatically for its own share, so this usually means an image has an external install share set with the wrong account. Open the image and check its install share, or clear it to use the built-in one.</p></div></details>
+            <details class="fold"><summary>WinPE says "System error 53" or cannot find the network path</summary><div class="body"><p>WinPE could not reach this computer on port 445. Check that the SMB service above is running, that the firewall allows inbound TCP 445 on the boot network, and that both computers are on the same network.</p></div></details>
+            <details class="fold"><summary>"Port 445 is in use"</summary><div class="body"><p>On Windows, the built-in Server service owns TCP 445. Either let Windows share the files itself (Windows file sharing mode below, needs Administrator), or free the port, which temporarily stops file and printer sharing on this computer.</p></div></details>
+            <details class="fold"><summary>The share is idle even though the server is on</summary><div class="body"><p>That is normal when no image needs it. The share starts only when an image uses it: a Windows installer, or a Linux image that reads its files over SMB and is not set to copy the ISO into RAM.</p></div></details>
+          </div>
+        </div>
+      </section>
+
+      <!-- NFS -->
+      <section class="page" id="page-nfs" hidden>
+        <div class="pagehead">
+          <div><h1>NFS</h1><p>Read-only network file system, used by Debian-style live images (Debian Live, Kali, MX, Bunsenlabs) to read their system files.</p></div>
+        </div>
+        <div class="stack">
+          <div class="card" id="nfsHero"></div>
+          <div class="grid2">
+            <div class="card"><div class="cardhead"><h2>Exports</h2><span class="count" id="nfsExportCount">0</span></div><div id="nfsExports"></div></div>
+            <div class="card"><div class="cardhead"><h2>Computers reading over NFS</h2><span class="count" id="nfsUserCount">0</span></div><div id="nfsUsers"></div></div>
+          </div>
+          <div class="card">
+            <div class="cardhead"><h2>About this service</h2></div>
+            <details class="fold" open><summary>What it does</summary><div class="body"><p>Bootbeam exports each compatible image read-only as <span class="mono">/&lt;image id&gt;</span>. The live system mounts it at boot, so the ISO does not have to be copied into the computer's RAM.</p></div></details>
+            <details class="fold"><summary>Ports and firewall</summary><div class="body"><p>NFSv3 uses the portmapper on 111, mountd on 20048 and nfsd on 2049, TCP and UDP. If a client hangs at "Mounting", allow those inbound on the boot network.</p></div></details>
+            <details class="fold"><summary>Why is it idle?</summary><div class="body"><p>The service starts only when an image needs it. If none of your images are Debian live-boot based, or they are set to copy the ISO into RAM, NFS stays idle. That is not an error. It can also be turned off with the <span class="mono">-nfs off</span> option.</p></div></details>
+          </div>
+        </div>
+      </section>
+
+      <!-- iSCSI -->
+      <section class="page" id="page-iscsi" hidden>
+        <div class="pagehead">
+          <div><h1>iSCSI</h1><p>ISO and VHD/VHDX base targets are read-only. PXE clients get per-client writable disk overlays.</p></div>
+        </div>
+        <div class="stack">
+          <div class="card" id="iscsiHero"></div>
+          <div class="card"><div class="cardhead"><h2>Targets</h2><span class="count" id="iscsiTargetCount">0</span></div><div id="iscsiTargets"></div></div>
+          <div class="card"><div class="cardhead"><h2>Access</h2></div><p class="hint">ISO targets are read-only; virtual disks are writable. There is no CHAP authentication. Use only on a trusted boot network. The listener starts with the network boot server and binds to the selected interfaces.</p></div>
+        </div>
+      </section>
+
+      <!-- Virtual disks -->
+      <section class="page" id="page-disks" hidden>
+        <div class="pagehead"><div><h1>Disks</h1><p>Create writable iSCSI hard disks and add them to the PXE boot menu.</p></div></div>
+        <div class="stack">
+          <div class="card">
+            <div class="cardhead"><h2>New virtual disk</h2></div>
+            <form id="iscsiDiskForm" class="formgrid">
+              <label class="field">Disk name (optional for existing image)<input id="iscsiDiskName" type="text" maxlength="80" placeholder="Debian workstation"></label>
+              <label class="field">Capacity (GB) for a new disk<input id="iscsiDiskSize" type="number" min="1" max="2048" step="1" value="32"></label>
+              <label class="field">Format for a new disk<select id="iscsiDiskFormat">
+                <option value="vhd-fixed" selected>Fixed VHD (preallocated)</option>
+                <option value="vhd-dynamic">Dynamic VHD (expands as written)</option>
+                <option value="vhdx-dynamic">Dynamic VHDX (expands as written)</option>
+              </select></label>
+              <label class="field">Existing VHD / VHDX path (optional)<input id="iscsiDiskPath" type="text" placeholder="D:\\VMs\\workstation.vhd or .vhdx"></label>
+              <button class="btn" type="submit">Create or add disk</button>
+            </form>
+            <p class="hint">Leave the path empty to create a blank disk in the selected format. Or add an existing fixed or dynamic VHD, or a fixed or dynamic VHDX, by its path on this server. Differencing disks with a parent and VHDX files with an unflushed log are rejected. Clients use the same read-only base with a persistent writable sparse overlay per MAC address, so untouched clients use almost no disk space. Linked images are not copied, resized, committed, or deleted by Bootbeam. Disk expansion is available only for managed fixed VHDs before the first overlay exists.</p>
+          </div>
+          <div class="card"><div class="cardhead"><h2>Virtual disks</h2><span class="count" id="iscsiDiskCount">0</span></div><div id="iscsiDisks"></div></div>
+          <div class="card">
+            <div class="cardhead"><h2>Client overlays</h2><span class="count" id="overlayCount">0</span></div>
+            <div id="diskOverlays"></div>
+            <p class="hint">Each client MAC that boots a virtual disk writes into its own overlay; the shared base image is not changed. <b>Save to image</b> copies the overlay's changed blocks into the base VHD/VHDX and deletes the overlay, so the next boot starts from the updated image. Shut the client down and disconnect it from the disk first. Saving is available for managed disks only. An overlay with no changes is removed automatically when the client disconnects.</p>
+          </div>
+          <div class="card"><div class="cardhead"><h2>Boot compatibility and access</h2></div><p class="hint">iPXE connects the selected target with SAN boot. The installed OS must support booting from iSCSI and have its network driver available early in startup. A blank disk will not boot until an OS has been installed. Each unique client MAC gets its own writable overlay, so clients can share the base image. Clients using the same MAC reuse that overlay. Use <b>Save to image</b> after installing Windows so other computers can start from the same base. There is no CHAP authentication yet, so use a trusted boot network.</p></div>
+        </div>
+      </section>
+
+      <!-- Drivers -->
+      <section class="page" id="page-drivers" hidden>
+        <div class="pagehead"><div><h1>Drivers</h1><p>Network and storage drivers for Windows images. Put each driver in its own folder, pick which ones to use, then turn them on per image.</p></div>
+          <button class="btn ghost" id="drvRescan" type="button">Rescan folder</button></div>
+        <div class="stack">
+          <div class="card">
+            <div class="cardhead"><h2>Driver folders found</h2><span class="count" id="drvCount">0</span></div>
+            <div id="drvPick" class="flow"></div>
+            <div id="drvPlan" class="flow"></div>
+          </div>
+          <div class="card"><div class="cardhead"><h2>How it works</h2></div>
+            <p class="hint" id="drvHelp"></p></div>
+        </div>
+      </section>
+
+      <!-- Status -->
+      <section class="page" id="page-status" hidden>
+        <div class="pagehead">
+          <div><h1>Status</h1><p>Every service Bootbeam runs, whether it is actually listening, and what it has sent since it started.</p></div>
+        </div>
+        <div class="card">
+          <div class="cardhead"><h2>Live services</h2><span class="pill" id="svcSummary">–</span></div>
+          <div id="svcTable"></div>
+        </div>
+        <p class="sub">Counters belong to the current run of each service. They reset when the service starts, so the numbers always describe what this server has done since it was turned on. Activity is remembered even after a service stops.</p>
+      </section>
+
+      <!-- Activity -->
+      <section class="page" id="page-activity" hidden>
+        <div class="pagehead">
+          <div><h1>Activity</h1><p>A running log of what happened, newest first. Kept in this browser tab only.</p></div>
+          <div class="seg" id="actFilter" role="group" aria-label="Filter">
+            <button type="button" data-f="all" class="on">All</button>
+            <button type="button" data-f="computers">Computers</button>
+            <button type="button" data-f="system">System</button>
+          </div>
+        </div>
+        <div class="card"><div class="feed" id="fullFeed"></div></div>
+      </section>
+
+      <!-- Settings -->
+      <section class="page" id="page-settings" hidden>
+        <div class="pagehead">
+          <div><h1>Settings</h1><p>Network, boot loaders and remembered computers.</p></div>
+        </div>
+        <div class="grid2 even">
+          <div class="stack">
+            <div class="card">
+              <div class="cardhead"><h2>Network connections</h2></div>
+              <p class="sub">Bootbeam answers boot requests on the connections you tick. Pick the one your other computers are plugged into.</p>
+              <div id="ifaces"></div>
+              <p class="hint" id="hint"></p>
+            </div>
+            <div class="card">
+              <div class="cardhead"><h2>Boot loaders (iPXE)</h2></div>
+              <p class="sub">Small programs that computers download first. Missing ones are fetched when the server starts.</p>
+              <div class="chips" id="ipxe"></div>
+              <p class="hint">If one says <b>missing</b>, click it to retry, or copy the file into <span class="mono">pxe-data/ipxe</span>.</p>
+            </div>
+          </div>
+          <div class="stack">
+            <div class="card">
+              <div class="cardhead"><h2>Remembered computers</h2><span class="count" id="rememberCount">0</span></div>
+              <div id="rememberList"></div>
+            </div>
+            <div class="card">
+              <div class="cardhead"><h2>UEFI Secure Boot (experimental)</h2><span class="pill" id="sbPill" hidden></span></div>
+              <p class="sub">Experimental, not yet tested with Secure Boot enabled. When turned on, 64-bit UEFI computers are sent the Microsoft-signed shim and loader from the iPXE project instead of the normal loader. BIOS computers are not affected.</p>
+              <label class="check sm"><input type="checkbox" id="sbOn"> Use the Secure Boot compatible loader</label>
+              <p class="hint">While on, the boot menu greys out Linux kernels, memdisk and other image types that are not expected to start with Secure Boot. Windows setup and WinPE are the intended path because wimboot is Microsoft-signed, but this has not been verified with Secure Boot enabled. The signed loader has fewer features, so the menu can look plainer. The files are downloaded once from the iPXE project the first time this is turned on, unless they were built in.</p>
+            </div>
+            <div class="card">
+              <div class="cardhead"><h2>Updates</h2><span class="pill" id="updPill" hidden></span></div>
+              <p class="sub" id="updText">Checking is optional and only reads the newest version number from GitHub. Nothing is downloaded or installed for you.</p>
+              <div class="dactions">
+                <button class="btn ghost sm" id="updCheck" type="button">Check for updates</button>
+                <a class="btn sm" id="updLink" target="_blank" rel="noopener noreferrer" hidden>View release</a>
+              </div>
+              <label class="check sm"><input type="checkbox" id="updAuto"> Check once when Bootbeam starts</label>
+            </div>
+            <div class="card">
+              <div class="cardhead"><h2>This dashboard</h2></div>
+              <dl class="kv" id="aboutKv"></dl>
+            </div>
+            <div class="card">
+              <div class="cardhead"><h2>Quit Bootbeam</h2></div>
+              <p class="sub">Stop all network services, quit the Bootbeam process and close the Bootbeam dashboard window.</p>
+              <button class="btn danger" id="quitBtn" type="button">Quit Bootbeam</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<div class="dragveil" id="dragveil"><div>Drop ISO files to add them</div></div>
+
+<div class="stoppedveil" id="stopped" role="alertdialog" aria-labelledby="stoppedTitle" hidden>
+  <div class="card">
+    <h2 id="stoppedTitle">Bootbeam has stopped</h2>
+    <p class="sub" id="stoppedText">This dashboard is no longer connected to the Bootbeam server. You can close this window.</p>
+    <button class="btn" id="stoppedBtn" type="button">Close window</button>
+  </div>
+</div>
+
+<!-- Automatic install -->
+<dialog id="installDialog" class="dialog">
+  <form id="installForm" method="dialog">
+    <div class="dhd"><div><h2>Automatic install</h2><p class="sub" id="installImage"></p></div></div>
+    <div id="installWin" class="subform">
+      <label class="check big"><input type="checkbox" id="uOn"> Answer Windows Setup automatically</label>
+      <p class="hint">When this is off, Windows Setup shows its normal questions on the computer.</p>
+      <div class="formgrid">
+        <label class="field">Windows version
+          <select id="uVersion"><option value="">Detect from the ISO</option><option value="7">Windows 7</option><option value="10">Windows 10 / 11</option></select></label>
+        <label class="field">Edition number
+          <input type="text" id="uIndex" inputmode="numeric" placeholder="1 (first edition in the ISO)"></label>
+        <label class="field">Product key
+          <input type="text" id="uKey" placeholder="Optional" autocomplete="off"></label>
+        <label class="field">Computer name
+          <input type="text" id="uComputer" placeholder="Optional" autocomplete="off"></label>
+        <label class="field">Language
+          <input type="text" id="uLocale" placeholder="en-US" autocomplete="off"></label>
+        <label class="field">Time zone
+          <input type="text" id="uTimeZone" list="tzList" placeholder="UTC" autocomplete="off"></label>
+        <label class="field">User name
+          <input type="text" id="uUser" placeholder="Optional" autocomplete="off"></label>
+        <label class="field">Password
+          <input type="password" id="uPassword" placeholder="Optional" autocomplete="new-password"></label>
+      </div>
+      <label class="check"><input type="checkbox" id="uWipe"> Erase disk 0 and install on it</label>
+      <p class="hint"><b>Careful:</b> erasing deletes everything on the first disk of the computer that boots this image.</p>
+    </div>
+    <div id="installLinux" class="subform" hidden>
+      <label class="check big"><input type="checkbox" id="lOn"> Install this Linux system automatically</label>
+      <p class="hint">When this is off, the Linux installer keeps its normal screens. When it is on, Bootbeam serves a generated answer file and adds the matching option to this image's boot line.</p>
+      <div class="formgrid">
+        <label class="field">Install method
+          <select id="lMethod">
+            <option value="">Automatic (pick for this image)</option>
+            <option value="autoinstall">Ubuntu autoinstall</option>
+            <option value="cloud-init">Cloud-init (user-data / meta-data)</option>
+            <option value="preseed">Debian preseed (debian-installer)</option>
+            <option value="kickstart">Fedora / RHEL kickstart</option>
+          </select></label>
+        <label class="field">Host name
+          <input type="text" id="lHostname" placeholder="bootbeam" autocomplete="off"></label>
+        <label class="field">User name
+          <input type="text" id="lUser" placeholder="bootbeam" autocomplete="off"></label>
+        <label class="field">Password
+          <input type="password" id="lPassword" placeholder="Required for autoinstall" autocomplete="new-password"></label>
+        <label class="field">SSH public key
+          <input type="text" id="lSSHKey" placeholder="Optional" autocomplete="off"></label>
+        <label class="field">Locale
+          <input type="text" id="lLocale" placeholder="en_US.UTF-8" autocomplete="off"></label>
+        <label class="field">Keyboard layout
+          <input type="text" id="lKeyboard" placeholder="us" autocomplete="off"></label>
+        <label class="field">Time zone
+          <input type="text" id="lTimeZone" list="tzLinuxList" placeholder="UTC" autocomplete="off"></label>
+        <label class="field">Install disk
+          <input type="text" id="lDisk" placeholder="/dev/sda (empty: largest / first)" autocomplete="off"></label>
+        <label class="field">Package mirror (preseed)
+          <input type="text" id="lMirror" placeholder="http://deb.debian.org/debian" autocomplete="off"></label>
+        <label class="field">Extra packages
+          <input type="text" id="lPackages" placeholder="Optional, space separated" autocomplete="off"></label>
+        <label class="field">After installing
+          <select id="lShutdown"><option value="reboot">Reboot</option><option value="poweroff">Power off</option></select></label>
+      </div>
+      <p class="hint">Auto picks Ubuntu autoinstall for Ubuntu/Mint images, kickstart for Fedora/RHEL-family installers, preseed for Debian installers, and cloud-init otherwise. Autoinstall needs a subiquity-based image (Ubuntu Server, Ubuntu Desktop 23.04+; some flavors use Calamares and ignore it). Preseed is for Debian / Ubuntu debian-installer media; kickstart is for Fedora / RHEL-family installers; cloud-init needs an image that runs cloud-init on boot. <b>Careful:</b> automatic installation erases the selected disk.</p>
+    </div>
+    <datalist id="tzList">
+      <option value="UTC"></option><option value="GMT Standard Time"></option><option value="W. Europe Standard Time"></option><option value="Central Europe Standard Time"></option><option value="E. Europe Standard Time"></option><option value="Eastern Standard Time"></option><option value="Central Standard Time"></option><option value="Mountain Standard Time"></option><option value="Pacific Standard Time"></option><option value="India Standard Time"></option><option value="China Standard Time"></option><option value="Tokyo Standard Time"></option><option value="AUS Eastern Standard Time"></option>
+    </datalist>
+    <datalist id="tzLinuxList">
+      <option value="UTC"></option><option value="Europe/London"></option><option value="Europe/Berlin"></option><option value="Europe/Paris"></option><option value="America/New_York"></option><option value="America/Chicago"></option><option value="America/Denver"></option><option value="America/Los_Angeles"></option><option value="Asia/Kolkata"></option><option value="Asia/Shanghai"></option><option value="Asia/Tokyo"></option><option value="Australia/Sydney"></option>
+    </datalist>
+    <div class="dfoot"><button class="btn ghost" id="uCancel" type="button">Cancel</button><button class="btn" type="submit">Save</button></div>
+  </form>
+</dialog>
+
+<!-- Boot a computer -->
+<dialog id="bootDialog" class="dialog small">
+  <form id="bootForm" method="dialog">
+    <div class="dhd"><div><h2>Choose what it boots</h2><p class="sub" id="bootComputer"></p></div></div>
+    <label class="field">Boot target
+      <select id="bootImage"></select></label>
+    <label class="check"><input type="checkbox" id="bootRemember"> Remember: always start this image on this computer</label>
+    <div id="bootInstallRow" hidden><button class="btn ghost sm" id="bootInstall" type="button">Set up automatic install&hellip;</button></div>
+    <div class="dfoot">
+      <button class="btn danger" id="bootForget" type="button" hidden>Forget</button>
+      <button class="btn ghost" id="bootCancel" type="button">Cancel</button>
+      <button class="btn" type="submit">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- External install share -->
+<dialog id="shareDialog" class="dialog small">
+  <form id="shareForm" method="dialog">
+    <div class="dhd"><div><h2>Install share</h2><p class="sub" id="shareImage"></p></div></div>
+    <label class="field">Share path
+      <input type="text" id="shareName" placeholder="\\server\share" autocomplete="off"></label>
+    <p class="hint" id="shareHint"></p>
+    <div class="formgrid">
+      <label class="field">User name
+        <input type="text" id="shareUser" placeholder="Optional" autocomplete="off"></label>
+      <label class="field">Password
+        <input type="password" id="sharePass" placeholder="Leave empty to keep" autocomplete="new-password"></label>
+    </div>
+    <div class="dfoot"><button class="btn ghost" id="shareCancel" type="button">Cancel</button><button class="btn" type="submit">Save</button></div>
+  </form>
+</dialog>
+
+<!-- Generic confirm -->
+<dialog id="askDialog" class="dialog small">
+  <form id="askForm" method="dialog">
+    <div class="dhd"><div><h2 id="askTitle"></h2></div></div>
+    <div id="askText" class="sub"></div>
+    <div class="dfoot"><button class="btn ghost" id="askNo" type="button">Cancel</button><button class="btn" id="askYes" type="submit">OK</button></div>
+  </form>
+</dialog>
+
+<!-- Remote screen -->
+<dialog id="screenDialog" class="dialog screen">
+  <div class="dbody">
+    <div class="dhd"><div><h2>Remote screen</h2><p class="sub" id="screenMeta"></p></div><button class="btn ghost sm" id="screenClose" type="button">Close</button></div>
+    <div class="screenwrap"><img id="screenImg" tabindex="0" alt="Screen of the remote computer" hidden><div class="screenempty" id="screenEmpty">Waiting for the first picture&hellip;</div></div>
+    <p class="hint">Click the picture to click on that computer. Right-click works too. Click it once, then type to send keys.</p>
+    <div class="screenbar">
+      <input type="text" id="sendText" placeholder="Type text to send" autocomplete="off">
+      <button class="btn ghost" id="sendTextBtn" type="button">Send</button>
+      <button class="btn ghost" id="sendEnter" type="button">Enter</button>
+      <button class="btn ghost" id="sendEsc" type="button">Esc</button>
+      <button class="btn ghost" id="sendTab" type="button">Tab</button>
+    </div>
+    <div class="screenbar">
+      <input type="text" id="runCmd" placeholder="Run a command" autocomplete="off">
+      <button class="btn" id="runBtn" type="button">Run</button>
+    </div>
+    <pre class="cmdout" id="cmdOut" hidden></pre>
+  </div>
+</dialog>
+
+<div id="toasts" aria-live="polite"></div>
+<script src="app.js"></script>
+</body>
+</html>

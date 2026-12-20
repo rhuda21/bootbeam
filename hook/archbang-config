@@ -1,0 +1,5 @@
+EARLYHOOKS="udev"
+HOOKS="udev memdisk archiso archiso_loop_mnt archiso_nfs"
+LATEHOOKS=""
+CLEANUPHOOKS="udev"
+EMERGENCYHOOKS=""

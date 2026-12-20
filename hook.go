@@ -1,0 +1,114 @@
+package main
+
+import (
+	"bytes"
+	"embed"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+)
+
+// "Compatibility hook" (the idea behind Ventoy's initrd hooks): for ISOs whose
+// own initrd cannot fetch an image over the network, we append a tiny extra
+// initrd (a cpio archive made on the fly) with two scripts. They download the
+// ISO into RAM and expose it as /dev/loop7, where casper / live-boot expect to
+// find their medium. Kernel and original initrd stay untouched.
+
+//go:embed hook/bootbeam-init hook/bootbeam-debian-init hook/bootbeam-fetch hook/70bootbeam
+var hookFS embed.FS
+
+//go:embed hook/archbang-config hook/archbang-nfs hook/archbang-udhcpc
+var archBangHookFS embed.FS
+
+type cpioFile struct {
+	Name string
+	Mode uint32
+	Data []byte
+}
+
+// cpioNewc writes a "newc" cpio archive, the format the Linux kernel unpacks as
+// an initramfs (several of them may be concatenated).
+func cpioNewc(files []cpioFile) []byte {
+	var b bytes.Buffer
+	pad := func() {
+		for b.Len()%4 != 0 {
+			b.WriteByte(0)
+		}
+	}
+	ino := uint32(0x7e57)
+	write := func(name string, mode uint32, data []byte) {
+		ino++
+		nlink := uint32(1)
+		fmt.Fprintf(&b, "070701%08X%08X%08X%08X%08X%08X%08X%08X%08X%08X%08X%08X%08X",
+			ino, mode, 0, 0, nlink, uint32(time.Now().Unix()), len(data), 0, 0, 0, 0, len(name)+1, 0)
+		b.WriteString(name)
+		b.WriteByte(0)
+		pad()
+		b.Write(data)
+		pad()
+	}
+	for _, f := range files {
+		write(f.Name, f.Mode, f.Data)
+	}
+	write("TRAILER!!!", 0, nil)
+	return b.Bytes()
+}
+
+func hookArchive() []byte {
+	var files []cpioFile
+	for _, n := range []string{"bootbeam-init", "bootbeam-debian-init", "bootbeam-fetch"} {
+		data, _ := hookFS.ReadFile("hook/" + n)
+		files = append(files, cpioFile{Name: n, Mode: 0o100755, Data: data})
+	}
+	// The installer for the Linux live helper. /bootbeam-init (below) copies it
+	// into the distro's own initramfs tree at boot, after the kernel has
+	// unpacked everything, so no distro-specific path has to be guessed here.
+	if data, err := hookFS.ReadFile("hook/70bootbeam"); err == nil {
+		files = append(files, cpioFile{Name: "bootbeam-live-agent", Mode: 0o100755, Data: data})
+	}
+	// The helper itself (64-bit x86), so that installing it never depends on
+	// wget or curl being inside the distro's initrd - Debian live-boot
+	// initrds often have neither. Other architectures download it instead.
+	if len(linuxAgent64) > 0 {
+		files = append(files, cpioFile{Name: "bootbeam-agent-amd64", Mode: 0o100755, Data: linuxAgent64})
+	}
+	return cpioNewc(files)
+}
+
+// archBangHookArchive is the extra initrd for ArchBang media. It replaces
+// /config to add the archiso_nfs hook after archiso and carries the hook, its
+// DHCP event script and the static helper that mounts NFS (the mode of the
+// same Linux helper used by the live desktop agent).
+func archBangHookArchive() []byte {
+	read := func(name string) []byte {
+		data, _ := archBangHookFS.ReadFile("hook/" + name)
+		return data
+	}
+	files := []cpioFile{
+		{Name: "config", Mode: 0o100644, Data: read("archbang-config")},
+		{Name: "hooks/archiso_nfs", Mode: 0o100755, Data: read("archbang-nfs")},
+		{Name: "bootbeam-archbang-udhcpc", Mode: 0o100755, Data: read("archbang-udhcpc")},
+	}
+	if len(linuxAgent64) > 0 {
+		files = append(files, cpioFile{Name: "bootbeam-agent-amd64", Mode: 0o100755, Data: linuxAgent64})
+	}
+	return cpioNewc(files)
+}
+
+// /hook/<id>.cpio : the extra initrd for one image.
+func (a *App) hHook(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/hook/"), ".cpio")
+	im, _ := a.findImage(id)
+	if im == nil {
+		http.NotFound(w, r)
+		return
+	}
+	if im.ArchHook {
+		a.noteHTTP(r, im, "Loading the ArchBang initrd hook")
+		http.ServeContent(w, r, "bootbeam-archbang-hook.cpio", time.Time{}, bytes.NewReader(archBangHookArchive()))
+		return
+	}
+	a.noteHTTP(r, im, "Loading the compatibility hook")
+	http.ServeContent(w, r, "bootbeam-hook.cpio", time.Time{}, bytes.NewReader(hookArchive()))
+}

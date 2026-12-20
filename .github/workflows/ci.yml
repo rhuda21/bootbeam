@@ -1,0 +1,28 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - name: Install Go 1.10.8 (builds the Windows PE helper)
+        run: |
+          curl -fsSL https://go.dev/dl/go1.10.8.linux-amd64.tar.gz -o "$RUNNER_TEMP/go1108.tgz"
+          mkdir "$RUNNER_TEMP/go1108"
+          tar -xzf "$RUNNER_TEMP/go1108.tgz" -C "$RUNNER_TEMP/go1108"
+          echo "GO_OLD=$RUNNER_TEMP/go1108/go/bin/go" >> "$GITHUB_ENV"
+      - name: Build everything
+        run: sh build.sh
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test ./...
+      - name: Test the WinPE helper's portable code
+        run: sh tools/test-agent.sh

@@ -1,0 +1,36 @@
+name: release
+# Push a tag such as v1.0.0 to publish a release with builds for every
+# platform and a checksums.txt file.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - name: Install Go 1.10.8 (builds the Windows PE helper)
+        run: |
+          curl -fsSL https://go.dev/dl/go1.10.8.linux-amd64.tar.gz -o "$RUNNER_TEMP/go1108.tgz"
+          mkdir "$RUNNER_TEMP/go1108"
+          tar -xzf "$RUNNER_TEMP/go1108.tgz" -C "$RUNNER_TEMP/go1108"
+          echo "GO_OLD=$RUNNER_TEMP/go1108/go/bin/go" >> "$GITHUB_ENV"
+      - name: Test
+        run: |
+          sh build.sh
+          go test ./...
+      - name: Build release files
+        run: VERSION="${GITHUB_REF_NAME}" sh build.sh
+      - name: Checksums
+        run: cd dist && sha256sum * > checksums.txt
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --generate-notes --title "Bootbeam $GITHUB_REF_NAME"

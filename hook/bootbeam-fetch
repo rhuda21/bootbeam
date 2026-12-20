@@ -1,0 +1,96 @@
+#!/bin/sh
+# Bootbeam compatibility hook, step 2: fetch the ISO over HTTP into RAM and attach
+# it as a loop device, so that casper / live-boot find it like a CD-ROM.
+# Needs an initramfs-tools based initrd (Ubuntu, Mint, Debian and friends) with
+# wget or curl inside. Kernel arguments used:
+#   bootbeam.iso=<url>   the ISO to download
+#   ip=dhcp             lets initramfs-tools bring the network up
+# Test hooks (not used on a real boot): BOOTBEAM_ROOT, BOOTBEAM_LOOP, BOOTBEAM_RETRY_DELAY.
+R="${BOOTBEAM_ROOT:-}"
+LOOP="${BOOTBEAM_LOOP:-/dev/loop7}"
+say() { echo "Bootbeam: $*"; }
+
+URL=""
+IP=""
+for w in $(cat "$R/proc/cmdline"); do
+	case "$w" in
+	bootbeam.iso=*) URL="${w#bootbeam.iso=}" ;;
+	ip=*) IP="${w#ip=}" ;;
+	esac
+done
+[ -n "$URL" ] || exit 0
+
+if [ ! -f "$R/scripts/functions" ]; then
+	say "this initrd is not initramfs-tools based - hook skipped"
+	exit 0
+fi
+
+# 1. wait until a network card (other than lo) has been found by udev
+n=0
+found=""
+while [ -z "$found" ]; do
+	for d in "$R"/sys/class/net/*; do
+		[ -e "$d" ] && [ "${d##*/}" != lo ] && found=1
+	done
+	[ -n "$found" ] && break
+	n=$((n + 1))
+	if [ "$n" -gt 120 ]; then
+		say "no network card appeared"
+		exit 1
+	fi
+	sleep 1
+done
+
+# 2. bring the network up with the distro's own helper (DHCP)
+export IP
+# shellcheck disable=SC1090
+. "$R/scripts/functions"
+if command -v configure_networking >/dev/null 2>&1; then
+	say "bringing the network up"
+	configure_networking
+else
+	say "no configure_networking in this initrd - hoping the network is already up"
+fi
+
+# 3. download the ISO into a RAM disk (it only uses memory as it fills)
+ISOFILE="$R/bootbeam/media.iso"
+mkdir -p "$R/bootbeam"
+[ -n "$BOOTBEAM_ROOT" ] || mount -t tmpfs -o size=100% tmpfs "$R/bootbeam" 2>/dev/null
+
+fetch() {
+	if command -v wget >/dev/null 2>&1; then
+		wget -O "$2" "$1"
+	elif command -v curl >/dev/null 2>&1; then
+		curl -fL -o "$2" "$1"
+	else
+		say "neither wget nor curl is in this initrd - cannot download"
+		return 127
+	fi
+}
+
+say "downloading $URL"
+ok=""
+try=0
+while [ -z "$ok" ]; do
+	if fetch "$URL" "$ISOFILE"; then
+		ok=1
+	else
+		rm -f "$ISOFILE"
+		try=$((try + 1))
+		if [ "$try" -ge 20 ]; then
+			say "download failed"
+			exit 1
+		fi
+		sleep "${BOOTBEAM_RETRY_DELAY:-3}"
+	fi
+done
+
+# 4. present it as a block device
+modprobe loop 2>/dev/null
+[ -b "$LOOP" ] || mknod "$LOOP" b 7 "${LOOP#/dev/loop}" 2>/dev/null
+if losetup -r "$LOOP" "$ISOFILE" 2>/dev/null || losetup "$LOOP" "$ISOFILE"; then
+	say "ISO ready as $LOOP"
+else
+	say "could not attach the ISO to $LOOP"
+	exit 1
+fi

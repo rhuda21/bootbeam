@@ -1,0 +1,20 @@
+#!/bin/sh
+# Debian live-boot agent hook. Keep Debian's normal initramfs setup intact:
+# only mount proc so we can read the kernel command line, add our live-bottom
+# installer to initramfs-tools' init-bottom ORDER list, where the live root is
+# mounted at /root, and then hand off to Debian's /init.
+export PATH=/sbin:/usr/sbin:/bin:/usr/bin:/usr/local/sbin:/usr/local/bin:$PATH
+mkdir -p /proc
+mount -t proc proc /proc 2>/dev/null
+
+if [ -f /bootbeam-live-agent ] && [ -d /scripts/init-bottom ]; then
+	cp /bootbeam-live-agent /scripts/init-bottom/70bootbeam
+	chmod 755 /scripts/init-bottom/70bootbeam
+	ORDER=/scripts/init-bottom/ORDER
+	if ! grep -Fq '/scripts/init-bottom/70bootbeam' "$ORDER" 2>/dev/null; then
+		printf '%s\n' '/scripts/init-bottom/70bootbeam "$@"' >>"$ORDER"
+	fi
+	echo "Bootbeam: the live desktop helper will be installed before the desktop starts" >/dev/console 2>&1
+fi
+
+exec /init "$@"

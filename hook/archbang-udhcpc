@@ -1,0 +1,20 @@
+#!/usr/bin/ash
+# udhcpc event script for the Bootbeam ArchBang initrd hook.
+case "$1" in
+    bound|renew)
+        if ifconfig "$interface" "$ip" netmask "${subnet:-255.255.255.0}" up 2>/dev/null; then
+            if [ -n "$router" ]; then
+                for r in $router; do
+                    route add default gw "$r" 2>/dev/null
+                    break
+                done
+            fi
+            echo "$ip" > /run/bootbeam-archbang-ip
+        fi
+        ;;
+    deconfig)
+        rm -f /run/bootbeam-archbang-ip
+        ifconfig "$interface" 0.0.0.0 2>/dev/null
+        ;;
+esac
+exit 0

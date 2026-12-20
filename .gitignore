@@ -1,0 +1,18 @@
+# Runtime data: images, virtual disks and settings (state.json holds the
+# agent key and dashboard token).
+pxe-data/
+*.vhd
+*.iso
+*.wim
+
+# Build output. build.sh recreates these.
+dist/
+/bootbeam
+/bootbeam.exe
+/bootbeam-*
+assets/winpeagent-*.exe
+assets/linuxagent-*
+assets/ipxe/*
+!assets/ipxe/README.txt
+*.zip
+*.log

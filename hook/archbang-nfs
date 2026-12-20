@@ -1,0 +1,124 @@
+#!/usr/bin/ash
+# Bootbeam ArchBang hook.
+# ArchBang's initramfs has archiso and archiso_loop_mnt, but no archiso PXE
+# hooks, so it cannot read its live medium from the network on its own.
+# This hook runs after archiso's run_hook (which sets mount_handler to
+# archiso_mount_handler) and before the handler is called. It mounts the
+# read-only NFS export at /run/archiso/bootmnt, so the archiso handler skips
+# searching for a local block device and loop-mounts airootfs.sfs straight
+# from the export. If NFS is unavailable it falls back to downloading only
+# airootfs.sfs into a tmpfs at the same place.
+
+say() {
+    echo "Bootbeam: $*" >/dev/kmsg 2>/dev/null || echo "Bootbeam: $*" >/dev/console
+}
+
+wait_nic() {
+    local d n i
+    i=0
+    while [ "$i" -lt 30 ]; do
+        for d in /sys/class/net/*; do
+            [ -e "$d" ] || continue
+            n="${d##*/}"
+            [ "$n" = "lo" ] && continue
+            [ -e "$d/device" ] || continue
+            echo "$n"
+            return 0
+        done
+        sleep 1
+        i=$((i + 1))
+    done
+    for d in /sys/class/net/*; do
+        [ -e "$d" ] || continue
+        n="${d##*/}"
+        [ "$n" = "lo" ] && continue
+        echo "$n"
+        return 0
+    done
+    return 1
+}
+
+net_up() {
+    local iface mod
+    [ -n "$netready" ] && return 0
+    for mod in virtio_net net_failover failover; do
+        modprobe -q "$mod" 2>/dev/null
+    done
+    iface="$(wait_nic)" || {
+        say "no network card found (ArchBang's initramfs only carries virtio-net and a few server drivers)"
+        return 1
+    }
+    ifconfig "$iface" up 2>/dev/null
+    rm -f /run/bootbeam-archbang-ip
+    udhcpc -i "$iface" -q -n -t 12 -T 2 -s /bootbeam-archbang-udhcpc >/dev/null 2>&1
+    if [ ! -f /run/bootbeam-archbang-ip ]; then
+        say "DHCP failed on $iface"
+        return 1
+    fi
+    netready=1
+    say "network is up on $iface"
+    return 0
+}
+
+run_hook() {
+    local w name got tries
+    archisosearchfilename=""
+    mount_handler="archiso_mount_handler"
+    nfsroot=""
+    http=""
+    netready=""
+    for w in $(cat /proc/cmdline); do
+        case "$w" in
+            bootbeam.nfsroot=*) nfsroot="${w#bootbeam.nfsroot=}" ;;
+            bootbeam.http=*) http="${w#bootbeam.http=}" ;;
+        esac
+    done
+    for w in nfs nfsv3 sunrpc overlay loop squashfs isofs; do
+        modprobe -q "$w" 2>/dev/null
+    done
+    mkdir -p /run/archiso/bootmnt
+    archisobasedir="${archisobasedir:-arch}"
+    arch="${arch:-$(uname -m)}"
+    if [ -n "$nfsroot" ]; then
+        if net_up && /bootbeam-agent-amd64 nfsmount "$nfsroot" /run/archiso/bootmnt; then
+            if [ -f "/run/archiso/bootmnt/$archisobasedir/$arch/airootfs.sfs" ] || [ -f "/run/archiso/bootmnt/$archisobasedir/$arch/airootfs.erofs" ]; then
+                say "mounted $nfsroot over NFS"
+                return 0
+            fi
+            say "$nfsroot did not contain the ArchBang root filesystem"
+            umount /run/archiso/bootmnt 2>/dev/null
+        fi
+    fi
+    if [ -z "$http" ]; then
+        say "NFS failed and no HTTP source was given"
+        return 1
+    fi
+    if ! net_up; then
+        return 1
+    fi
+    say "downloading only the root filesystem image over HTTP into RAM"
+    mount -t tmpfs -o size=75% tmpfs /run/archiso/bootmnt
+    mkdir -p "/run/archiso/bootmnt/$archisobasedir/$arch"
+    got=""
+    tries=0
+    while [ "$tries" -lt 5 ]; do
+        for name in airootfs.sfs airootfs.erofs; do
+            if wget -O "/run/archiso/bootmnt/$archisobasedir/$arch/$name" "${http}${archisobasedir}/${arch}/$name" 2>/dev/null; then
+                if [ -s "/run/archiso/bootmnt/$archisobasedir/$arch/$name" ]; then
+                    got=1
+                    break
+                fi
+            fi
+            rm -f "/run/archiso/bootmnt/$archisobasedir/$arch/$name"
+        done
+        [ -n "$got" ] && break
+        tries=$((tries + 1))
+        sleep 2
+    done
+    if [ -z "$got" ]; then
+        say "could not download the root filesystem image"
+        return 1
+    fi
+    say "root filesystem image downloaded into RAM"
+    return 0
+}
