@@ -45,7 +45,7 @@ Allow Bootbeam through the firewall if asked. Images and settings are kept in a 
 | Image | How it boots | Status |
 |---|---|---|
 | Windows 7 and later install media, WinPE | wimboot, Setup reads the ISO over Bootbeam's built-in SMB2 share | Tested (VMware) |
-| Windows 2000 / XP / 2003 Setup | WinPE of another image runs the media's own `winnt32` | Implemented (untested) |
+| Windows 2000 / XP / 2003 Setup | WinPE of another image runs the media's own `winnt32` | Tested |
 | Ubuntu, Ubuntu Server, Mint | Read from the NFS share (or SMB); nothing copied to RAM | Tested (Ubuntu) |
 | Arch Linux, Manjaro | NFS or HTTP; ArchBang through an initrd hook | Tested (Arch, Manjaro) |
 | Fedora / AlmaLinux / RHEL family live | NFS, otherwise the ISO is downloaded into RAM | Tested (AlmaLinux) |
