@@ -42,20 +42,24 @@ Allow Bootbeam through the firewall if asked. Images and settings are kept in a 
 
 **Systems you can boot** (BIOS and UEFI; x64, and ARM64 for UEFI)
 
+Status: **Tested** or **Not supported**.
+
 | Image | How it boots | Status |
 |---|---|---|
-| Windows 7 and later install media, WinPE | wimboot, Setup reads the ISO over Bootbeam's built-in SMB2 share | Tested (VMware) |
+| Windows Vista and later install media, WinPE | wimboot, Setup reads the ISO over Bootbeam's built-in SMB2 share | Tested |
 | Windows 2000 / XP / 2003 Setup | WinPE of another image runs the media's own `winnt32` | Tested |
-| Ubuntu, Ubuntu Server, Mint | Read from the NFS share (or SMB); nothing copied to RAM | Tested (Ubuntu) |
-| Arch Linux, Manjaro | NFS or HTTP; ArchBang through an initrd hook | Tested (Arch, Manjaro) |
-| Fedora / AlmaLinux / RHEL family live | NFS, otherwise the ISO is downloaded into RAM | Tested (AlmaLinux) |
-| Fedora / RHEL family installers (incl. Silverblue) | `inst.repo=` from the ISO, NFS when available | Tested (Silverblue) |
-| Debian Live, Kali Live | NFS, otherwise squashfs into RAM | Tested (Kali) |
-| Alpine Linux | HTTP; runs from RAM (virtio-net only) | Working |
-| NixOS live ISOs | NFS; needs virtio-net or vmxnet3 | Working |
-| openSUSE Live | NFS; with NFS off, downloads the whole ISO into RAM (needs about 4 GB) | Working |
+| Ubuntu, Ubuntu Server, Mint | Read from the NFS share (or SMB); nothing copied to RAM | Tested |
+| Debian Live, Kali Live | NFS, otherwise squashfs into RAM | Tested |
+| Fedora / AlmaLinux / RHEL family live | NFS, otherwise the ISO is downloaded into RAM | Tested |
+| Fedora / RHEL family installers (incl. Silverblue) | `inst.repo=` from the ISO, NFS when available | Tested |
+| Arch Linux | NFS or HTTP | Tested |
+| Manjaro | NFS or HTTP | Tested |
+| ArchBang | Initrd hook; NFS, otherwise only the root filesystem image into RAM (virtio-net only) | Tested |
+| Alpine Linux | HTTP; runs from RAM (virtio-net only) | Tested |
+| NixOS live ISOs | NFS; needs virtio-net or vmxnet3 | Tested |
+| openSUSE Live | NFS; with NFS off, downloads the whole ISO into RAM (needs about 4 GB) | Tested |
 | Debian / Kali installer | | Not supported |
-| Anything else | iPXE `sanboot` | Experimental |
+| Anything else | iPXE `sanboot` (may fail) | Not supported |
 
 **Remote screen** (view, click, type, run commands from the dashboard):
 
@@ -78,7 +82,7 @@ Allow Bootbeam through the firewall if asked. Images and settings are kept in a 
 | **Linux installs** | Autoinstall, cloud-init, preseed or kickstart answer files, picked automatically |
 | **Disks** | iSCSI targets: read-only ISOs, managed VHD / VHDX disks, per-computer copy-on-write overlays you can save back or discard |
 | **Drivers** | Add network or storage drivers to Windows PE and the installed system |
-| **Capture** | Copy a computer's disk to a VHD on the server (experimental) |
+| **Capture** | Copy a computer's disk to a VHD on the server (new, lightly tested) |
 | **Secure Boot** | Optional Microsoft-signed loader for UEFI computers with Secure Boot on |
 | **Updates** | Settings → Updates checks GitHub for a newer release; nothing installs automatically |
 
@@ -125,10 +129,12 @@ Never expose the ports to the internet, and tick only the network connection you
 
 ## Known limits
 
-- Tested in VMware virtual machines, not on physical hardware. Try a VM network first.
+- Tested in virtual machines (VMware, VirtualBox, QEMU), not on physical hardware. Try a VM network first.
 - IPv4 only.
 - Not for networks that already run another PXE server.
-- Windows 2000 / XP / 2003 installs erase the first hard disk; XP needs an IDE disk unless its ISO has storage drivers.
+- Windows 2000 / XP / 2003 installs erase the first hard disk; XP needs an IDE disk unless its ISO has storage drivers. Windows Vista and Windows 7 media are old; if `net use` fails in WinPE, add the network driver to `boot.wim` or use newer Windows media.
+- Alpine Linux and ArchBang need a virtio-net network card; their initrds have no other drivers. NixOS needs the NFS share and a virtio-net or vmxnet3 card. openSUSE reads over NFS; with NFS off it downloads the whole ISO into RAM (needs about 4 GB).
+- Debian / Kali installers are not supported.
 - Capture mode and the GNOME Wayland remote screen are new and lightly tested.
 
 ## Building from source
@@ -140,7 +146,7 @@ go build -o bootbeam .     # this computer only
 ./scripts/build.sh                 # every platform, into dist/
 ```
 
-`build.sh` also builds the Windows PE helpers, which **must** use Go 1.10.8 (the last release that runs on Vista / XP based WinPE). Set `GO_OLD` to a Go 1.10.8 `go` binary. On Windows without it, `build-linux-agent.cmd` rebuilds only the Linux helper. Details are in [docs/DETAILS.md](docs/DETAILS.md).
+`scripts/build.sh` also builds the Windows PE helpers, which **must** use Go 1.10.8 (the last release that runs on Vista / XP based WinPE). Set `GO_OLD` to a Go 1.10.8 `go` binary. On Windows without it, `scripts/build-linux-agent.cmd` rebuilds only the Linux helper. Details are in [docs/DETAILS.md](docs/DETAILS.md).
 
 Releases: push a tag like `v1.0.0` and the **release** workflow builds every platform and publishes the files with a `checksums.txt`.
 

@@ -73,9 +73,11 @@ Options: `-http :8080`  `-data pxe-data`  `-no-browser`  `-smb :445` (`-smb off`
   1809` instead of their DVD labels.
 - **SMB2 share** (smb.go, ntlm.go): a small read-only SMB2 server exposing each
   Windows ISO's tree directly to WinPE, so Setup can read `install.wim` without
-  extracting anything. It speaks SMB 2.0.2, so Windows 7 and later can use it.
-  Logins are checked with NTLMv2 against the share user and password, and the
-  server answers SMB2 message signing (Windows verifies it during negotiation).
+  extracting anything. It speaks SMB 2.0.1 and 2.0.2 (including the SMB 2.0
+  dialect used by Windows Vista RTM) and answers Setup's file-lock requests, so
+  Windows Vista and later can use it. Logins are checked with NTLMv2 against the
+  share user and password, and the server answers SMB2 message signing (Windows
+  verifies it during negotiation).
 - **iSCSI targets** (iscsi.go): registered ISO files are read-only optical
   LUNs. The Disks page creates managed fixed VHD, dynamic VHD or dynamic VHDX
   disks, or links an existing fixed/dynamic VHD or fixed/dynamic VHDX image as
@@ -113,19 +115,24 @@ Options: `-http :8080`  `-data pxe-data`  `-no-browser`  `-smb :445` (`-smb off`
 
 ## Supported images
 
-| Image | How it boots |
-|---|---|
-| Ubuntu / Ubuntu Server / Mint | Read from Bootbeam's NFS share by default; choose SMB per image, nothing copied into RAM |
-| Ubuntu / Mint before 20 (18.04, Mint 19...) | NFS by default; compatibility hook and SMB are available per image |
-| Debian Live, Kali Live | NFS when available (`netboot=nfs`), otherwise squashfs downloaded into RAM (`fetch=`) |
-| Fedora Live | NFS when available (`root=live:nfs://...`), otherwise the ISO is downloaded into RAM |
-| Fedora / RHEL family installers (including Silverblue and other ostree installers) | `inst.repo=` reads from the ISO; NFS when available (stage2 image not copied into RAM), HTTP fallback otherwise |
-| Arch Linux | `archiso_http_srv` (image downloaded into RAM) |
-| ArchBang | Initrd hook mounts NFS when available, otherwise downloads only the root filesystem image into RAM (NIC must be supported by ArchBang's initramfs) |
-| Windows (7 and later install media, WinPE) | `wimboot` starts `boot.wim`: Windows PE / Setup |
-| Windows 2000 / XP / 2003 Setup | Windows PE from another installer image runs the media's own `winnt32.exe`, which copies the files to the hard disk (nothing in RAM, no SMB1, no RIS server) |
-| Anything else | "Experimental" iPXE `sanboot` (may fail) |
-| Debian installer | Shown as not supported yet |
+Status: **Tested** or **Not supported**.
+
+| Image | How it boots | Status |
+|---|---|---|
+| Ubuntu / Ubuntu Server / Mint | Read from Bootbeam's NFS share by default; choose SMB per image, nothing copied into RAM. Ubuntu / Mint before 20 (18.04, Mint 19...) use the compatibility hook instead | Tested |
+| Debian Live, Kali Live | NFS when available (`netboot=nfs`), otherwise squashfs downloaded into RAM (`fetch=`) | Tested |
+| Fedora / AlmaLinux / RHEL family live | NFS when available (`root=live:nfs://...`), otherwise the ISO is downloaded into RAM | Tested |
+| Fedora / RHEL family installers (including Silverblue and other ostree installers) | `inst.repo=` reads from the ISO; NFS when available (stage2 image not copied into RAM), HTTP fallback otherwise | Tested |
+| Arch Linux | `archiso_http_srv` (image downloaded into RAM) | Tested |
+| Manjaro (Miso-based Arch live) | NFS when available without copying the live filesystems into RAM, otherwise downloads them over HTTP into RAM | Tested |
+| ArchBang | Initrd hook mounts NFS when available, otherwise downloads only the root filesystem image into RAM (NIC must be supported by ArchBang's initramfs) | Tested |
+| Alpine Linux | HTTP; runs from RAM (virtio-net only) | Tested |
+| NixOS live ISOs | NFS; needs virtio-net or vmxnet3 | Tested |
+| openSUSE Live | NFS; with NFS off, downloads the whole ISO into RAM (needs about 4 GB) | Tested |
+| Windows Vista and later install media, WinPE | `wimboot` starts `boot.wim`: Windows PE / Setup | Tested |
+| Windows 2000 / XP / 2003 Setup | Windows PE from another installer image runs the media's own `winnt32.exe`, which copies the files to the hard disk (nothing in RAM, no SMB1, no RIS server) | Tested |
+| Debian / Kali installer | Shown as not supported yet | Not supported |
+| Anything else | iPXE `sanboot` (may fail) | Not supported |
 
 Recognition rules live in `detect()` in iso.go; adding a distro is a few lines.
 
@@ -188,7 +195,7 @@ VM profile does); a SATA/AHCI/SCSI/RAID disk needs an XP ISO with those
 mass-storage drivers slipstreamed (nLite/DPMS). The network card never matters,
 because Setup reads from the disk from the first text-mode boot on.
 
-**Windows:** `wimboot` starts Windows PE from the ISO's `boot.wim`. Bootbeam also
+**Windows (Vista and later):** `wimboot` starts Windows PE from the ISO's `boot.wim`. Bootbeam also
 injects `winpeshl.ini` and `install.bat` into WinPE; they connect to the ISO's
 SMB share and run `setup.exe` from it, so Setup finds `install.wim` and can
 install Windows normally. By default that share is Bootbeam's **built-in SMB2
@@ -298,9 +305,9 @@ port 445 back. Nothing is extracted from the ISO in either mode. Windows-sharing
 mode needs Windows 8 / Server 2012 or newer on the computer running Bootbeam (it
 uses the `SmbShare` PowerShell module); the built-in share works on any Windows.
 
-WinPE needs a network driver for the target computer's network card. Windows 7
-media is old; if `net use` fails in WinPE, add the driver to `boot.wim` (or use
-newer Windows media). The generated `install.bat` (including an external share's
+WinPE needs a network driver for the target computer's network card. Windows
+Vista and Windows 7 media are old; if `net use` or the share mount fails in
+WinPE, add the driver to `boot.wim` (or use newer Windows media). The generated `install.bat` (including an external share's
 password) is served from the same unauthenticated LAN endpoint as the ISO, so use
 a dedicated read-only account for an external share.
 
@@ -436,7 +443,7 @@ network with strangers on it:
 - **Capture:** each Windows image has a Capture entry in the boot menu
   (Tools > Capture a computer's disk). It starts Windows PE without Setup;
   then choose the disk in the computer's page and press **Capture disk** to
-  copy it to a new fixed VHD on the server. Experimental: untested on
+  copy it to a new fixed VHD on the server. New and lightly tested: untested on
   physical hardware. Shut Windows down fully first and turn BitLocker off.
 - **Menu look:** the colours work everywhere. The logo background needs a
   graphical iPXE: UEFI works with the official loader; for BIOS build your own
@@ -476,33 +483,34 @@ separate, unmodified programs that it serves to PCs; their licences are their
 own and their source is at the projects' sites. Windows, Ubuntu and
 other operating systems you serve belong to their vendors.
 
-## Not done yet (honest list)
+## Testing status and limits
 
-- Tested in a VMware virtual machine, not on physical hardware: PXE boot of
-  Windows 7 and Windows 10 Setup through wimboot, Windows Setup reading
-  `install.wim` from the built-in SMB2 share, the WinPE helper's remote screen
-  (view, clicks, keys, commands), menus, the web UI and remember-me boot
-  choices. Also tested without a client: ISO/UDF reading, DHCP and TFTP
-  packets, per-connection sockets on Linux, the hook's download script, the
-  cpio archive format, and the SMB2 share against the real Windows SMB client
-  (NTLMv2 login, wrong password rejected, directory listing, attributes, and
-  reading `install.wim` in 64 KB/1 MB chunks). **Not tested:** physical
-  machines, distro boots beyond the packet level, multiple connections on
-  Windows and macOS, and the Windows file-sharing mode end to end (its mount
-  and share commands have not yet been exercised against a real ISO). Please
-  try it in a VM network first.
-- The WinPE helper was tested on a normal Windows 10 desktop (screen view,
-  clicks, keys and commands), not yet inside a real Windows PE session. The
-  embedded helper is built with Go 1.10.8, the last release that runs in
-  Windows Vista / XP based PE (a Go 1.11+ helper needs Windows 7 and a Go 1.21+
-  helper needs Windows 10), and a 32-bit
-  helper is included for 32-bit PE. Old PE itself still needs a test; if
-  the helper does not start, `install.bat` still runs Setup normally.
+- Tested in virtual machines (VMware, VirtualBox, QEMU), not on physical
+  hardware. Boot-tested: Windows Vista, 7 and 10 Setup through wimboot, Windows
+  Setup reading `install.wim` from the built-in SMB2 share, Windows
+  2000/XP/2003 Setup through another image's Windows PE, the WinPE helper's
+  remote screen, Ubuntu, Mint, Debian Live, Kali Live, Fedora Live and
+  Silverblue, AlmaLinux Live, Arch Linux, Manjaro, ArchBang (NFS and HTTP
+  fallback), NixOS, Alpine Linux, openSUSE Live, menus, the web UI and
+  remember-me boot choices. Also tested without a client: ISO/UDF reading, DHCP and TFTP packets,
+  per-connection sockets on Linux, the hook's download script, the cpio archive
+  format, and the SMB2 share against the real Windows SMB client (NTLMv2 login,
+  wrong password rejected, directory listing, attributes, and reading
+  `install.wim` in 64 KB/1 MB chunks). **Not tested:** physical machines,
+  multiple connections on Windows and macOS, and the Windows file-sharing mode
+  end to end (its mount and share commands have not yet been exercised against
+  a real ISO). Please try it in a VM network first.
+- The WinPE helper has been exercised inside the tested Windows PE / Setup
+  sessions (Vista, 7, 10 and the Windows 2000/XP/2003 flow) and on a normal
+  Windows 10 desktop. The embedded helper is built with Go 1.10.8, the last
+  release that runs in Windows Vista / XP based PE (a Go 1.11+ helper needs
+  Windows 7 and a Go 1.21+ helper needs Windows 10), and a 32-bit helper is
+  included for 32-bit PE.
 - The Linux live helper was tested against a virtual X server (screen, clicks,
-  typing and commands) and against a rootless Xwayland (where it keeps working
-  for commands and reports that the picture is unavailable), but not yet inside
-  a booted Ubuntu live system. On a purely Wayland desktop, expect commands
-  only.
+  typing and commands), against a rootless Xwayland (where it keeps working
+  for commands and reports that the picture is unavailable), and in VM live
+  sessions. The GNOME Wayland remote screen is new and lightly tested. On a
+  purely Wayland desktop without the GNOME path, expect commands only.
 - Secure Boot works only with the signed loader (Settings), and not for Linux kernels.
 - Windows: the built-in install share needs TCP 445 free. On Windows the page's
   **Free port 445** button stops the "Server" service and its SMB drivers (and
@@ -514,11 +522,11 @@ other operating systems you serve belong to their vendors.
 - Only IPv4.
 - Not for networks that already run a PXE server (they will conflict).
 
-iPXE and wimboot are GPLv2 programs that `build.sh` fetches from their projects and embeds; this repository does not contain them.
+iPXE and wimboot are GPLv2 programs that `scripts/build.sh` fetches from their projects and embeds; this repository does not contain them.
 
 ## Loaders and QEMU
 
-**Which iPXE is used:** the loaders built into the program are copied into `pxe-data/ipxe/` on first start, and a file that is already there is never replaced. The official ones are downloaded from boot.ipxe.org only when the build carries no copy. To ship your own, build with `scripts/build-ipxe.sh` and put the results in `assets/ipxe/` before `build.sh` (it keeps files already there). To switch an existing install, delete the old files in `pxe-data/ipxe/`.
+**Which iPXE is used:** the loaders built into the program are copied into `pxe-data/ipxe/` on first start, and a file that is already there is never replaced. The official ones are downloaded from boot.ipxe.org only when the build carries no copy. To ship your own, build with `scripts/build-ipxe.sh` and put the results in `assets/ipxe/` before `scripts/build.sh` (it keeps files already there). To switch an existing install, delete the old files in `pxe-data/ipxe/`.
 
 **Custom loader handshake:** the loaders from `scripts/build-ipxe.sh` set the DHCP user class `BootbeamCustom`, and Bootbeam answers that class with the menu address. A stock iPXE, such as the one built into QEMU, is first sent Bootbeam's own loader file to chain into. If the loader it chains into is not the custom build (so it still says plain `iPXE`), Bootbeam sends the menu on the second request instead of the loader again.
 

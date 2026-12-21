@@ -1,13 +1,13 @@
 #!/bin/sh
 # Builds single-file executables for every platform into ./dist (needs Go 1.21+).
-# VERSION=v1.0.0 ./build.sh stamps the version shown in Settings > Updates.
+# VERSION=v1.0.0 ./scripts/build.sh stamps the version shown in Settings > Updates.
 set -e
 cd "$(dirname "$0")/.."
 mkdir -p dist assets
 # Bundle the iPXE loaders and wimboot so the finished program works offline from
 # its first start. Needs curl and internet access once; files already in
 # assets/ipxe are kept. FETCH_IPXE=0 skips this (they are then downloaded at run time).
-[ "${FETCH_IPXE:-1}" = 0 ] || sh tools/fetch-ipxe.sh assets/ipxe
+[ "${FETCH_IPXE:-1}" = 0 ] || sh scripts/fetch-ipxe.sh assets/ipxe
 # The WinPE helpers are embedded into bootbeam, so build them first.
 #
 # They must be built with Go 1.10.8. It is the last Go release that runs on
@@ -18,7 +18,7 @@ mkdir -p dist assets
 # works too.
 #
 # Point GO_OLD at a Go 1.10.8 installation, for example:
-#   GO_OLD=/c/Go1108/go/bin/go ./build.sh
+#   GO_OLD=/c/Go1108/go/bin/go ./scripts/build.sh
 GO_OLD=${GO_OLD:-go1.10.8}
 if ! "$GO_OLD" version >/dev/null 2>&1; then
   echo "error: set GO_OLD to a Go 1.10.8 go binary (needed for Vista/XP WinPE)" >&2

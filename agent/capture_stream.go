@@ -1,6 +1,6 @@
 // Streaming a disk to Bootbeam. Blank areas are not sent, so a mostly empty
 // disk goes quickly and the server file stays sparse. This file has no Windows
-// calls so it can be tested anywhere (see tools/test-agent.sh).
+// calls so it can be tested anywhere (see scripts/test-agent.sh).
 
 package main
 
