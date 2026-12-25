@@ -163,7 +163,8 @@ const PHASES = ['Menu', 'Loading', 'Booting', 'Running'];
 function transport(im) {
   if (im.mode === 'none') return { kind: 'none', label: 'Not supported', detail: 'Bootbeam could not find a way to boot this ISO.' };
   if (im.debLoop) return { kind: 'direct', label: 'NBD network disk (over HTTP)', detail: 'The installer reads the ISO on demand over HTTP as a network block device. Nothing is copied into RAM.' };
-  if (im.mode === 'sanboot') return { kind: 'direct', label: 'Whole ISO over HTTP', detail: 'The ISO is attached as a virtual disc. Experimental, and slow on big images.' };
+  if (im.mode === 'sanboot' && im.loadRam) return { kind: 'ram', label: 'Whole ISO into RAM', detail: 'The whole ISO is loaded into RAM and started with Syslinux memdisk (about the ISO size). BIOS only.' };
+  if (im.mode === 'sanboot') return { kind: 'direct', label: 'Whole ISO over HTTP', detail: 'The ISO is attached as a virtual disc. Experimental, and slow on big images. If it fails, turn on Load ISO into RAM in Settings.' };
   if (im.mode === 'memdisk') return { kind: 'ram', label: 'Whole ISO into RAM', detail: 'Windows 2000/XP/2003 Setup has no SMB boot path, so Syslinux memdisk emulates the CD from RAM (about the ISO size).' };
   if (im.mode === 'wimboot' || im.mode === 'winnt32') {
     if (im.share) return { kind: 'smb', label: 'External SMB share', detail: im.share };
@@ -807,7 +808,7 @@ function imageCard(im, pos, count, canOrder = true) {
   const win = im.mode === 'wimboot', xp = im.mode === 'winnt32', lin = im.mode === 'linux', setup = win || xp, u = im.unattend || null, la = im.linuxAuto || null, tr = transport(im);
   const using = imageUsing(im);
   const isOpen = openImages.has(im.id);
-  const modeBadge = im.mode === 'linux' ? null : win ? null : xp ? null : im.mode === 'memdisk' ? ['warn', 'Loads into RAM'] : im.mode === 'sanboot' ? ['warn', 'Experimental'] : ['bad', 'Not supported'];
+  const modeBadge = im.mode === 'linux' ? null : win ? null : xp ? null : im.mode === 'memdisk' ? ['warn', 'Loads into RAM'] : im.mode === 'sanboot' ? (im.loadRam ? ['warn', 'Loads into RAM'] : ['warn', 'Experimental']) : ['bad', 'Not supported'];
   // With the server off, a missing share is not a fault yet, so it is not red.
   const trTone = { smb: 'info', nfs: 'info', ram: 'warn', direct: 'warn', 'smb-off': status.running ? 'bad' : '', none: 'bad' }[tr.kind];
   const bitsText = im.arch === 'x86' ? '32-bit' : im.arch === 'amd64' ? '64-bit' : im.arch === 'arm64' ? 'ARM64' : null;
@@ -854,6 +855,7 @@ function imageCard(im, pos, count, canOrder = true) {
   const opts = [];
   if (setup) opts.push(check('Use drivers', xp ? 'Add the driver folders chosen on the Drivers page to the Windows PE that runs winnt32. They are loaded into Windows PE only, not into the Windows 2000/XP/2003 installation itself.' : 'Add the driver folders chosen on the Drivers page to Windows PE and to the installed Windows.', !!im.drivers, patchBox((c) => ({ drivers: c }), 'Drivers will be used', 'Drivers turned off')));
   if (xp && ((im.arch || 'x86') === 'x86' || im.arch === 'amd64')) opts.push(check('Load the ISO\u2019s own drivers', 'Before Windows PE starts the network, unpack the network and storage drivers included on this Windows 2000/XP/2003 ISO into Windows PE and try them with drvload. The server packs them into a small cabinet that starts with Windows PE, so it works even when Windows PE has no working network driver. They stay in Windows PE only and are not installed into Windows. On 64-bit media, Windows PE loads only signed 64-bit drivers. Experimental.', !!im.xpDrivers, patchBox((c) => ({ xpDrivers: c }), 'ISO drivers will be tried in Windows PE', 'ISO drivers turned off')));
+  if (im.mode === 'sanboot' && !im.folder) opts.push(check('Load ISO into RAM', 'Download the whole ISO into RAM and start it with Syslinux memdisk instead of attaching it as a virtual disc. Needs about the ISO size in memory. BIOS only; not available with Secure Boot.', !!im.loadRam, patchBox((c) => ({ loadRam: c }), 'The ISO will be loaded into RAM', 'The ISO will be attached directly')));
   if (im.hookOk) opts.push(check('Copy ISO into RAM', 'Download the whole ISO into RAM first, instead of reading it over the network share.', !!im.hook && !im.useNfs, patchBox((c) => ({ hook: c }))));
   if (im.kernel === 'casper/vmlinuz' && im.nfsArgs) opts.push(check('Use NFS instead of SMB', 'Read the live system from Bootbeam\u2019s NFS export instead of SMB.', !!im.useNfs, patchBox((c) => ({ useNfs: c }))));
   if (opts.length) settings.push(...setRow('Options', ...opts));

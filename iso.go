@@ -884,7 +884,7 @@ func detect(i *isoFS, fallback string) (string, Recipe) {
 	}
 
 	return name, Recipe{Distro: "Unrecognized", Mode: "sanboot",
-		Note: "Unrecognized image. Added as experimental: it may not boot over the network."}
+		Note: "Unrecognized image. Added as experimental: it may not boot over the network. If attaching the ISO directly fails, turn on Load ISO into RAM in the image settings (BIOS only)."}
 }
 
 // ---------- Alpine Linux ----------

@@ -1234,6 +1234,7 @@ func (a *App) hImage(w http.ResponseWriter, r *http.Request) {
 			Hook      *bool          `json:"hook"`
 			Drivers   *bool          `json:"drivers"`
 			XPDrivers *bool          `json:"xpDrivers"`
+			LoadRAM   *bool          `json:"loadRam"`
 			UseNFS    *bool          `json:"useNfs"`
 			Share     *string        `json:"share"`
 			ShareUser *string        `json:"shareUser"`
@@ -1297,6 +1298,14 @@ func (a *App) hImage(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			found.XPDrivers = *req.XPDrivers
+		}
+		if req.LoadRAM != nil {
+			if *req.LoadRAM && (found.Mode != "sanboot" || found.Folder) {
+				a.mu.Unlock()
+				http.Error(w, "Load ISO into RAM is only available for unrecognized images that Bootbeam boots directly", http.StatusBadRequest)
+				return
+			}
+			found.LoadRAM = *req.LoadRAM
 		}
 		if req.UseNFS != nil {
 			if *req.UseNFS && (found.Mode != "linux" || found.NFSArgs == "") {
@@ -1887,7 +1896,11 @@ func (a *App) imageLabel(im *Image) string {
 	label := menuClean.Replace(im.Name)
 	switch im.Mode {
 	case "sanboot":
-		label += " (experimental)"
+		if im.LoadRAM {
+			label += " (loads the ISO into RAM)"
+		} else {
+			label += " (experimental)"
+		}
 	case "memdisk":
 		label += " (loads the ISO into RAM)"
 	case "winnt32":
@@ -1937,6 +1950,15 @@ func (a *App) writeCaptureBoot(b *strings.Builder, im *Image, base string) bool 
 	writeWimFetch(b, base, im.ID, im.Wim)
 	b.WriteString("imgexec wimboot || goto failed\n")
 	return true
+}
+
+// writeMemdiskBoot downloads the whole ISO into RAM and starts it through
+// Syslinux memdisk's CD-ROM emulation. Used for old Windows 2000/XP/2003
+// images and for unrecognized images switched to Load ISO into RAM. BIOS only.
+func writeMemdiskBoot(b *strings.Builder, im *Image, base, isoURL string) {
+	fmt.Fprintf(b, "echo Loading the ISO into RAM (about %d MB)...\n", (im.Size+1<<20-1)>>20)
+	fmt.Fprintf(b, "initrd %s || goto failed\n", isoURL)
+	fmt.Fprintf(b, "chain %s/memdisk iso raw || goto failed\n", base)
 }
 
 // writeWimFetch passes the loader files of one Windows image to wimboot.
@@ -2085,16 +2107,17 @@ func (a *App) writeImageBoot(b *strings.Builder, im *Image, base string) bool {
 		b.WriteString("imgexec wimboot || goto failed\n")
 		return true
 	case "sanboot":
+		if im.LoadRAM {
+			writeMemdiskBoot(b, im, base, isoURL)
+			return true
+		}
 		fmt.Fprintf(b, "sanboot %s || goto failed\n", isoURL)
 		return true
 	case "memdisk":
-		// Windows 2000/XP/2003 Setup media have no Windows PE and boot from a
-		// no-emulation El Torito catalog, which iPXE's sanboot cannot attach.
-		// memdisk emulates the CD-ROM from the ISO, so Setup boots normally.
-		// The whole ISO is read into RAM first.
-		fmt.Fprintf(b, "echo Loading the ISO into RAM (about %d MB)...\n", (im.Size+1<<20-1)>>20)
-		fmt.Fprintf(b, "initrd %s || goto failed\n", isoURL)
-		fmt.Fprintf(b, "chain %s/memdisk iso raw || goto failed\n", base)
+		// Older Windows 2000/XP/2003 Setup images, and unrecognized images
+		// switched to Load ISO into RAM: memdisk emulates the CD-ROM from the
+		// whole ISO in RAM.
+		writeMemdiskBoot(b, im, base, isoURL)
 		return true
 	case "linux":
 		useHook := im.Hook && im.HookOK && im.HookArgs != "" && !im.UseNFS

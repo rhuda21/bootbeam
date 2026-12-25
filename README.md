@@ -44,22 +44,22 @@ Allow Bootbeam through the firewall if asked. Images and settings are kept in a 
 
 Status: **Tested** or **Not supported**.
 
-| Image | How it boots | Status |
+| Image family | How it boots | Status |
 |---|---|---|
 | Windows Vista and later install media, WinPE | wimboot, Setup reads the ISO over Bootbeam's built-in SMB2 share | Tested |
 | Windows 2000 / XP / 2003 Setup | WinPE of another image (a Windows 7 image of the same bitness is recommended) runs the media's own `winnt32` | Tested |
-| Ubuntu, Ubuntu Server, Mint | Read from the NFS share (or SMB); nothing copied to RAM | Tested |
-| Debian Live, Kali Live | NFS, otherwise squashfs into RAM | Tested |
-| Fedora / AlmaLinux / RHEL family live | NFS, otherwise the ISO is downloaded into RAM | Tested |
-| Fedora / RHEL family installers (incl. Silverblue) | `inst.repo=` from the ISO, NFS when available | Tested |
-| Arch Linux, CachyOS | NFS or HTTP (archiso) | Tested |
-| Manjaro | NFS or HTTP (Miso) | Tested |
+| Ubuntu family live media (casper; tested: Ubuntu, Ubuntu Server, Mint, Bodhi) | Read from the NFS share (or SMB); nothing copied to RAM | Tested |
+| Debian live-boot family (tested: Debian Live, Kali Live, Q4OS) | NFS, otherwise squashfs into RAM | Tested |
+| Fedora / RHEL family live (tested: Fedora, AlmaLinux) | NFS, otherwise the ISO is downloaded into RAM | Tested |
+| Fedora / RHEL family installers (Anaconda; tested: Fedora, Silverblue, Rocky) | `inst.repo=` from the ISO, NFS when available | Tested |
+| Arch Linux family — archiso (tested: Arch Linux, CachyOS) | NFS or HTTP (archiso) | Tested |
+| Arch Linux family — Miso (tested: Manjaro) | NFS or HTTP (Miso) | Tested |
 | ArchBang | Initrd hook; NFS, otherwise only the root filesystem image into RAM (virtio-net only) | Tested |
 | Alpine Linux | HTTP; runs from RAM (virtio-net only) | Tested |
 | NixOS live ISOs | NFS; needs virtio-net or vmxnet3 | Tested |
 | openSUSE Live | NFS; with NFS off, downloads the whole ISO into RAM (needs about 4 GB) | Tested |
 | Debian / Kali installer | Initrd helper attaches the ISO as a network block device (`/dev/nbd0`); blocks are read from Bootbeam over HTTP Range requests; amd64 only | Tested |
-| Anything else | iPXE `sanboot` (may fail) | Not supported |
+| Anything else | iPXE `sanboot`; optionally **Load ISO into RAM** (Syslinux memdisk, BIOS only) | Not supported |
 
 **Remote screen** (view, click, type, run commands from the dashboard):
 

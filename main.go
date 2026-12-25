@@ -67,10 +67,14 @@ type Image struct {
 	// Folder: the image is an unpacked folder on this computer, not an ISO file.
 	// It is always linked (Bootbeam never deletes it) and cannot be used for
 	// anything that needs the ISO in one piece (iSCSI, memdisk, RAM download).
-	Folder bool      `json:"folder,omitempty"`
-	Distro string    `json:"distro"`
-	Mode   string    `json:"mode"` // linux | wimboot | winnt32 | memdisk | sanboot | none
-	Wim    []wimFile `json:"wim,omitempty"`
+	Folder bool   `json:"folder,omitempty"`
+	Distro string `json:"distro"`
+	Mode   string `json:"mode"` // linux | wimboot | winnt32 | memdisk | sanboot | none
+	// LoadRAM, for an unrecognized image booted directly (Mode sanboot):
+	// download the whole ISO into RAM and start it with Syslinux memdisk
+	// instead of attaching it as a virtual disc. BIOS only.
+	LoadRAM bool      `json:"loadRam,omitempty"`
+	Wim     []wimFile `json:"wim,omitempty"`
 	// PEImage names the Windows installer image whose Windows PE runs Setup
 	// for a Windows 2000/2003/XP (winnt32) image. Empty picks the best
 	// installed Windows PE of the same architecture (Windows 7 first).
@@ -665,6 +669,7 @@ func newApp(dir, port string) (*App, error) {
 		name, rc := detect(iso, base)
 		iso.close()
 		im.Mode = "winnt32"
+		im.LoadRAM = false
 		im.Distro = "Windows 2000 / XP / 2003"
 		im.Arch = arch
 		im.Note = rc.Note
@@ -695,6 +700,7 @@ func newApp(dir, port string) (*App, error) {
 		}
 		im.Distro = rc.Distro
 		im.Mode = rc.Mode
+		im.LoadRAM = false
 		im.Kernel = rc.Kernel
 		im.Initrds = rc.Initrds
 		im.Wim = rc.Wim

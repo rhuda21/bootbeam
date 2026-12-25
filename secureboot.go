@@ -110,7 +110,12 @@ func secureBootOK(im *Image) (bool, string) {
 		return false, "not available with Secure Boot"
 	}
 	switch im.Mode {
-	case "wimboot", "winnt32", "sanboot":
+	case "wimboot", "winnt32":
+		return true, ""
+	case "sanboot":
+		if im.LoadRAM {
+			return false, "BIOS only, not available with Secure Boot"
+		}
 		return true, ""
 	case "memdisk":
 		return false, "BIOS only, not available with Secure Boot"

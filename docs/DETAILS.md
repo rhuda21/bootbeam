@@ -151,14 +151,14 @@ file names are matched without regard to case, as install media expects.
 
 Status: **Tested** or **Not supported**.
 
-| Image | How it boots | Status |
+| Image family | How it boots | Status |
 |---|---|---|
-| Ubuntu / Ubuntu Server / Mint | Read from Bootbeam's NFS share by default; choose SMB per image, nothing copied into RAM. Ubuntu / Mint before 20 (18.04, Mint 19...) use the compatibility hook instead | Tested |
-| Debian Live, Kali Live | NFS when available (`netboot=nfs`), otherwise squashfs downloaded into RAM (`fetch=`) | Tested |
-| Fedora / AlmaLinux / RHEL family live | NFS when available (`root=live:nfs://...`), otherwise the ISO is downloaded into RAM | Tested |
-| Fedora / RHEL family installers (including Silverblue and other ostree installers) | `inst.repo=` reads from the ISO; NFS when available (stage2 image not copied into RAM), HTTP fallback otherwise | Tested |
-| Arch Linux, CachyOS (archiso-based Arch live) | `archiso_http_srv` (image downloaded into RAM); CachyOS is recognized without per-image changes | Tested |
-| Manjaro (Miso-based Arch live) | NFS when available without copying the live filesystems into RAM, otherwise downloads them over HTTP into RAM | Tested |
+| Ubuntu family live media (casper; tested: Ubuntu, Ubuntu Server, Mint, Bodhi) | Read from Bootbeam's NFS share by default; choose SMB per image, nothing copied into RAM. Ubuntu / Mint before 20 (18.04, Mint 19...) use the compatibility hook instead | Tested |
+| Debian live-boot family (tested: Debian Live, Kali Live, Q4OS) | NFS when available (`netboot=nfs`), otherwise squashfs downloaded into RAM (`fetch=`) | Tested |
+| Fedora / RHEL family live (tested: Fedora, AlmaLinux) | NFS when available (`root=live:nfs://...`), otherwise the ISO is downloaded into RAM | Tested |
+| Fedora / RHEL family installers (Anaconda; tested: Fedora, Silverblue, Rocky) | `inst.repo=` reads from the ISO; NFS when available (stage2 image not copied into RAM), HTTP fallback otherwise | Tested |
+| Arch Linux family — archiso (tested: Arch Linux, CachyOS) | `archiso_http_srv` (image downloaded into RAM); CachyOS is recognized without per-image changes | Tested |
+| Arch Linux family — Miso (tested: Manjaro) | NFS when available without copying the live filesystems into RAM, otherwise downloads them over HTTP into RAM | Tested |
 | ArchBang | Initrd hook mounts NFS when available, otherwise downloads only the root filesystem image into RAM (NIC must be supported by ArchBang's initramfs) | Tested |
 | Alpine Linux | HTTP; runs from RAM (virtio-net only) | Tested |
 | NixOS live ISOs | NFS; needs virtio-net or vmxnet3 | Tested |
@@ -166,7 +166,7 @@ Status: **Tested** or **Not supported**.
 | Windows Vista and later install media, WinPE | `wimboot` starts `boot.wim`: Windows PE / Setup | Tested |
 | Windows 2000 / XP / 2003 Setup | Windows PE from another installer image runs the media's own `winnt32.exe`, which copies the files to the hard disk (nothing in RAM, no SMB1, no RIS server) | Tested |
 | Debian / Kali installer | Initrd helper attaches the ISO as `/dev/nbd0`; reads come over HTTP Range requests from `/iso/<id>.iso`; amd64 only | Tested |
-| Anything else | iPXE `sanboot` (may fail) | Not supported |
+| Anything else | iPXE `sanboot`; optionally **Load ISO into RAM** (Syslinux memdisk, BIOS only) | Not supported |
 
 Recognition rules live in `detect()` in iso.go; adding a distro is a few lines.
 
@@ -421,8 +421,9 @@ media). The generated `install.bat` (including an external share's
 password) is served from the same unauthenticated LAN endpoint as the ISO, so use
 a dedicated read-only account for an external share.
 
-**Linux without copying the ISO into RAM:** Ubuntu, Ubuntu Server and Mint
-images boot straight from Bootbeam's read-only NFS share by default. Each image
+**Linux without copying the ISO into RAM:** Ubuntu-family live media (casper;
+tested with Ubuntu, Ubuntu Server, Mint and Bodhi) boot straight from
+Bootbeam's read-only NFS share by default. Each image
 can instead be set to use the SMB share. casper (their initrd's live-system
 helper) mounts the selected share with `netboot=nfs` or `netboot=cifs` and runs
 from the squashfs file on the server, so a 4 GB ISO needs a few hundred MB of
@@ -611,8 +612,8 @@ other operating systems you serve belong to their vendors.
   hardware. Boot-tested: Windows Vista, 7 and 10 Setup through wimboot, Windows
   Setup reading `install.wim` from the built-in SMB2 share, Windows
   2000/XP/2003 Setup through another image's Windows PE, the WinPE helper's
-  remote screen, Ubuntu, Mint, Debian Live, Kali Live, Debian and Kali
-  installers, Fedora Live and Silverblue, AlmaLinux Live, Arch Linux, CachyOS,
+  remote screen, Ubuntu, Mint, Bodhi, Debian Live, Kali Live, Q4OS, Debian and
+  Kali installers, Fedora Live, Silverblue and Rocky, AlmaLinux Live, Arch Linux, CachyOS,
   Manjaro, ArchBang (NFS and HTTP fallback), NixOS, Alpine Linux, openSUSE Live, menus,
   the web UI and remember-me boot choices. Also tested without a client: ISO/UDF reading, DHCP and TFTP packets,
   per-connection sockets on Linux, the hook's download script, the cpio archive
