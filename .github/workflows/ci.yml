@@ -24,5 +24,7 @@ jobs:
         run: go vet ./...
       - name: Test
         run: go test ./...
+      - name: Vet and test the Linux live helper
+        run: (cd agent/linux && go vet ./... && go test ./...)
       - name: Test the WinPE helper's portable code
         run: sh scripts/test-agent.sh

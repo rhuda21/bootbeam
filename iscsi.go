@@ -50,7 +50,7 @@ func (a *App) iscsiTargets() []iscsiTarget {
 	defer a.mu.Unlock()
 	out := make([]iscsiTarget, 0, len(a.st.Images)+len(a.st.Disks))
 	for _, im := range a.st.Images {
-		if im == nil || im.Mode == "none" || im.Path == "" {
+		if im == nil || im.Mode == "none" || im.Path == "" || im.Folder {
 			continue
 		}
 		out = append(out, iscsiTarget{name: iscsiTargetName(im.ID), id: im.ID, image: im.Name, path: im.Path, size: im.Size, blockSize: iscsiBlockSize, readOnly: true, kind: "iso"})

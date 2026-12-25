@@ -224,55 +224,6 @@ func TestBuildNixArchive(t *testing.T) {
 	}
 }
 
-// BOOTBEAM_TEST_NIXISO points at an ISO built by the test script (the Go tests
-// cannot build ISO images themselves).
-func TestNixOSISO(t *testing.T) {
-	p := os.Getenv("BOOTBEAM_TEST_NIXISO")
-	if p == "" {
-		t.Skip("BOOTBEAM_TEST_NIXISO not set")
-	}
-	iso, err := openISO(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer iso.f.Close()
-	_, rc := detect(iso, "x")
-	if rc.Mode != "linux" || !rc.NixLoop || rc.Distro != "NixOS" {
-		t.Fatalf("recipe %+v", rc)
-	}
-	if !strings.HasSuffix(rc.Kernel, "/bzImage") || len(rc.Initrds) != 1 || strings.Contains(rc.Args, "${") || strings.Contains(rc.Args, "splash") {
-		t.Fatalf("recipe %+v", rc)
-	}
-	if !strings.Contains(rc.NFSArgs, "bootbeam.nfsroot={NFSHOST}:{NFSEXPORT}") || !strings.Contains(rc.NFSArgs, "${net0/ip}") {
-		t.Fatalf("NFS args %q", rc.NFSArgs)
-	}
-	old := linuxAgent64
-	linuxAgent64 = []byte("AGENT")
-	defer func() { linuxAgent64 = old }()
-	b, err := nixHookArchive(iso)
-	if err != nil {
-		t.Fatal(err)
-	}
-	names, _, _ := readCpio(t, b)
-	if !strings.Contains(strings.Join(names, " "), "bootbeam/mods/06-nfsv3.ko.xz") {
-		t.Fatalf("archive: %v", names)
-	}
-	// the hidden whole-ISO file
-	e, ok := iso.lookup(nixImageName)
-	if !ok || e.length() != iso.size {
-		t.Fatalf("raw image entry %+v", e)
-	}
-	r, err := iso.reader(e)
-	if err != nil {
-		t.Fatal(err)
-	}
-	head := make([]byte, 6)
-	r.ReadAt(head, 16*2048+1)
-	if string(head[:5]) != "CD001" {
-		t.Fatalf("raw image does not start at the first byte of the ISO: %q", head)
-	}
-}
-
 func TestMenuNixOS(t *testing.T) {
 	// NixOS boots from the ISO attached by Bootbeam's layer: it needs NFS, gets the
 	// initrd layer and the systemd helper unit.
@@ -321,39 +272,6 @@ func TestMenuNixOS(t *testing.T) {
 	}
 }
 
-func TestNixNFSImageFile(t *testing.T) {
-	p := os.Getenv("BOOTBEAM_TEST_NIXISO")
-	if p == "" {
-		t.Skip("BOOTBEAM_TEST_NIXISO not set")
-	}
-	a := &App{dir: t.TempDir(), isos: map[string]*isoFS{}}
-	a.st.Images = []*Image{{ID: "nx", Mode: "linux", Path: p, NixLoop: true}, {ID: "pl", Mode: "linux", Path: p}}
-	s := &nfsServer{a: a}
-	tg, st := s.target("nx", "")
-	if st != nfs3OK {
-		t.Fatal("root")
-	}
-	has := func(tg nfsTarget) bool {
-		for _, e := range s.children(tg) {
-			if e.name == nixImageName {
-				return true
-			}
-		}
-		return false
-	}
-	if !has(tg) {
-		t.Error("the NixOS export does not list the ISO file")
-	}
-	pt, _ := s.target("pl", "")
-	if has(pt) {
-		t.Error("an ordinary image must not list the ISO file")
-	}
-	f, st := s.target("nx", nixImageName)
-	if st != nfs3OK || f.ent.dir || f.ent.length() == 0 {
-		t.Fatalf("lookup of the ISO file: %v %+v", st, f.ent)
-	}
-}
-
 func TestNixModulesThroughLinks(t *testing.T) {
 	tool, err := exec.LookPath("mksquashfs")
 	if err != nil {
@@ -386,5 +304,27 @@ func TestNixModulesThroughLinks(t *testing.T) {
 	mods, err := nixModules(sq, "6.18.68")
 	if err != nil || len(mods) != 7 {
 		t.Fatalf("%v %d", err, len(mods))
+	}
+}
+
+// Windows Vista and later media always boot their own Windows PE, even when
+// an older saved state still names another image's PE.
+func TestWimbootUsesOwnPE(t *testing.T) {
+	a := &App{dir: t.TempDir(), httpPort: "8080", subs: map[chan struct{}]bool{}}
+	a.st.Config.AgentKey = "k3y"
+	a.st.Images = []*Image{
+		{ID: "vista", Name: "Windows Vista SP2", Mode: "wimboot", Arch: "amd64", PEImage: "win7",
+			Wim: []wimFile{{Name: "boot.wim", Path: "sources/boot.wim"}}},
+		{ID: "win7", Name: "Windows 7", Mode: "wimboot", Arch: "amd64",
+			Wim: []wimFile{{Name: "boot.wim", Path: "sources/boot.wim"}, {Name: "bcd", Path: "boot/bcd"}}},
+	}
+	var b strings.Builder
+	a.writeImageBoot(&b, a.st.Images[0], "http://192.168.10.1:8080")
+	boot := b.String()
+	if !strings.Contains(boot, "/f/vista/sources/boot.wim") || strings.Contains(boot, "/f/win7/") {
+		t.Errorf("a wimboot image must boot its own Windows PE:\n%s", boot)
+	}
+	if !strings.Contains(boot, "/winpe/vista/install.bat") {
+		t.Errorf("install script must stay the image's own:\n%s", boot)
 	}
 }

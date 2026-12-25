@@ -24,7 +24,7 @@ One program. No installer, no config files, no dependencies.</p>
 ## Quick start
 
 1. Download the file for your computer from the [latest release](https://github.com/rhuda21/bootbeam/releases/latest) and run it (Windows: as Administrator; Linux and macOS: with `sudo`).
-2. The dashboard opens at <http://localhost:8080>. Drop an ISO on the **Images** page.
+2. The dashboard opens at <http://localhost:8080>. Drop an ISO on the **Images** page. An unpacked installer works too: type its folder path in **Add by path**.
 3. Switch the server on.
 4. On the other computer, open the boot menu (often F12) and choose **Network / PXE boot**.
 
@@ -47,18 +47,18 @@ Status: **Tested** or **Not supported**.
 | Image | How it boots | Status |
 |---|---|---|
 | Windows Vista and later install media, WinPE | wimboot, Setup reads the ISO over Bootbeam's built-in SMB2 share | Tested |
-| Windows 2000 / XP / 2003 Setup | WinPE of another image runs the media's own `winnt32` | Tested |
+| Windows 2000 / XP / 2003 Setup | WinPE of another image (a Windows 7 image of the same bitness is recommended) runs the media's own `winnt32` | Tested |
 | Ubuntu, Ubuntu Server, Mint | Read from the NFS share (or SMB); nothing copied to RAM | Tested |
 | Debian Live, Kali Live | NFS, otherwise squashfs into RAM | Tested |
 | Fedora / AlmaLinux / RHEL family live | NFS, otherwise the ISO is downloaded into RAM | Tested |
 | Fedora / RHEL family installers (incl. Silverblue) | `inst.repo=` from the ISO, NFS when available | Tested |
-| Arch Linux | NFS or HTTP | Tested |
-| Manjaro | NFS or HTTP | Tested |
+| Arch Linux, CachyOS | NFS or HTTP (archiso) | Tested |
+| Manjaro | NFS or HTTP (Miso) | Tested |
 | ArchBang | Initrd hook; NFS, otherwise only the root filesystem image into RAM (virtio-net only) | Tested |
 | Alpine Linux | HTTP; runs from RAM (virtio-net only) | Tested |
 | NixOS live ISOs | NFS; needs virtio-net or vmxnet3 | Tested |
 | openSUSE Live | NFS; with NFS off, downloads the whole ISO into RAM (needs about 4 GB) | Tested |
-| Debian / Kali installer | | Not supported |
+| Debian / Kali installer | Initrd helper attaches the ISO as a network block device (`/dev/nbd0`); blocks are read from Bootbeam over HTTP Range requests; amd64 only | Tested |
 | Anything else | iPXE `sanboot` (may fail) | Not supported |
 
 **Remote screen** (view, click, type, run commands from the dashboard):
@@ -66,22 +66,24 @@ Status: **Tested** or **Not supported**.
 | Booted system | Works through |
 |---|---|
 | Windows PE / Setup (Vista and later) | Built-in helper |
-| Ubuntu, Mint (X11 or Xwayland) | Helper added by the initrd hook |
+| Ubuntu, Mint (X11 sessions) | Helper added by the initrd hook; Xorg screen and input |
 | GNOME on Wayland (Fedora, AlmaLinux, Ubuntu) | GNOME's screen-cast interface; needs `python3` + PyGObject and `gst-launch-1.0` + PipeWire in the live system |
+| KDE Plasma on Wayland | Plasma 6: Spectacle or the desktop portal for the picture and `/dev/uinput` for input; older Plasma: desktop portal and KDE fake input; no extra packages |
+| Sway, Hyprland and other wlroots Wayland desktops | wlroots screen-copy and virtual pointer/keyboard protocols; no extra packages |
 | Other Linux live systems | Helper started by a systemd unit on the kernel line (systemd 256+, with `curl` or `wget`) |
-| KDE / Sway (Wayland) | Commands only, no picture |
+| Other Wayland desktops | Tries Spectacle, `grim`, `gnome-screenshot` or the desktop portal, with input through `/dev/uinput`; otherwise commands only (input through Xwayland where available) and no picture |
 
 ## Features
 
 | Area | What you get |
 |---|---|
-| **Network** | proxyDHCP (your router stays in charge) or a full DHCP server with its own pool, gateway and DNS; TFTP and HTTP; several network connections at once |
+| **Network** | proxyDHCP (your router stays in charge) or a full DHCP server with its own pool, gateway and DNS; TFTP and HTTP (including ISO byte ranges for Debian installer NBD network disks); several network connections at once |
 | **Boot menu** | Real OS names read from the media (`Windows 10 x64 Version 1809`), drag to reorder, graphical background, auto-refreshing |
 | **Boot choices** | **Boot next** (once), **Boot…** per computer, or **Remember** a computer by MAC address |
 | **Windows installs** | Built-in read-only SMB2 share (no extracting), or Windows' own file sharing, or an external share; unattended install with answer files |
 | **Linux installs** | Autoinstall, cloud-init, preseed or kickstart answer files, picked automatically |
 | **Disks** | iSCSI targets: read-only ISOs, managed VHD / VHDX disks, per-computer copy-on-write overlays you can save back or discard |
-| **Drivers** | Add network or storage drivers to Windows PE and the installed system |
+| **Drivers** | Add network or storage drivers to Windows PE; Vista and later installers also get them in Setup; 32-bit and 64-bit Windows 2000/XP/2003 ISOs can unpack their own drivers into Windows PE |
 | **Capture** | Copy a computer's disk to a VHD on the server (new, lightly tested) |
 | **Secure Boot** | Optional Microsoft-signed loader for UEFI computers with Secure Boot on |
 | **Updates** | Settings → Updates checks GitHub for a newer release; nothing installs automatically |
@@ -110,6 +112,8 @@ How each part works is in [docs/DETAILS.md](docs/DETAILS.md).
 
 Ports below 1024 need Administrator or root. To reach the dashboard from another device, use the link with `?token=...` printed at start-up.
 
+**Reset Bootbeam:** in **Settings → Reset Bootbeam**, the red button stops the services, erases the images, disks, overlays, drivers and settings in the data folder, recreates the empty folder layout and stops Bootbeam. It needs two confirmations and the typed word `RESET`. Linked ISOs and disks stored outside the data folder are kept; start Bootbeam again for a fresh setup.
+
 **Secure Boot:** in **Settings → UEFI Secure Boot**, tick *Use the Secure Boot compatible loader*. Windows setup works; Linux kernels cannot start under Secure Boot, so the menu greys them out. VMware works; Hyper-V's templates do not trust the right certificates for Windows images.
 
 **Menu background on BIOS:** BIOS computers need a graphical iPXE build to show the picture (UEFI works with the official one). Build it with `scripts/build-ipxe.sh`; see [docs/DETAILS.md](docs/DETAILS.md).
@@ -132,10 +136,10 @@ Never expose the ports to the internet, and tick only the network connection you
 - Tested in virtual machines (VMware, VirtualBox, QEMU), not on physical hardware. Try a VM network first.
 - IPv4 only.
 - Not for networks that already run another PXE server.
-- Windows 2000 / XP / 2003 installs erase the first hard disk; XP needs an IDE disk unless its ISO has storage drivers. Windows Vista and Windows 7 media are old; if `net use` fails in WinPE, add the network driver to `boot.wim` or use newer Windows media.
+- Windows 2000 / XP / 2003 installs erase the first hard disk; XP needs an IDE disk unless its ISO has storage drivers. These images start Windows PE from another installer image; a Windows 7 PE of the same bitness is the best choice for old hardware (Windows 8/8.1 PE also runs `winnt32`, Windows 10/11 PE does not). Driver folders chosen with **Use drivers** load into that Windows PE only, not into the XP/2003 installation itself, so slipstream storage drivers into the XP ISO for text-mode Setup. On a Windows 2000/XP/2003 image, **Load the ISO's own drivers** has the server pack the ISO's network and storage drivers into a small cabinet that starts with Windows PE; Windows PE unpacks it and tries them with `drvload` before the network starts, so it works even when the PE has no working network driver for that computer (about 30 MB of PE RAM during startup; experimental). This works for 32-bit `I386` media and 64-bit `AMD64` media (Windows XP Professional x64 / Server 2003 x64); on 64-bit media, 64-bit Windows PE still requires signed 64-bit drivers. The drivers stay in Windows PE only. Windows Vista and Windows 7 media are old; if `net use` or the share mount fails in WinPE, add a network driver on the Drivers page (Bootbeam also tries the network and storage drivers in the PE's own driver store) or use newer Windows media.
 - Alpine Linux and ArchBang need a virtio-net network card; their initrds have no other drivers. NixOS needs the NFS share and a virtio-net or vmxnet3 card. openSUSE reads over NFS; with NFS off it downloads the whole ISO into RAM (needs about 4 GB).
-- Debian / Kali installers are not supported.
-- Capture mode and the GNOME Wayland remote screen are new and lightly tested.
+- Debian / Kali installers are amd64 only. Their installer kernel has no NFS client, so they read the ISO through an NBD network disk; other Linux images keep using NFS when it is available. The installer's own network configuration is disabled while it reads the NBD disk; if it asks for the CD-ROM module and device, choose `none` and `/dev/nbd0`.
+- Capture mode and the remote screen's Wayland support are new and lightly tested. KDE Plasma 6's screenshot-tool/portal plus `/dev/uinput` path is new and lightly tested; Sway and other wlroots desktops are covered by protocol simulations but have not yet been tested on a real desktop session. GNOME on Wayland still needs `python3` + PyGObject and `gst-launch-1.0` + PipeWire.
 
 ## Building from source
 

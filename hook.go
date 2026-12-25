@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"embed"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -154,6 +155,21 @@ func (a *App) hHook(w http.ResponseWriter, r *http.Request) {
 		}
 		a.noteHTTP(r, im, "Loading the NixOS initrd layer")
 		http.ServeContent(w, r, "bootbeam-nixos-hook.cpio", time.Time{}, bytes.NewReader(data))
+		return
+	}
+	if im.DebLoop {
+		if iso == nil {
+			http.Error(w, "cannot open the ISO", http.StatusInternalServerError)
+			return
+		}
+		data, err := debHookArchive(iso)
+		if err != nil {
+			log.Printf("Debian initrd layer for %s: %v", im.Name, err)
+			http.Error(w, "Debian initrd layer: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		a.noteHTTP(r, im, "Loading the Debian installer initrd layer")
+		http.ServeContent(w, r, "bootbeam-debian-hook.cpio.gz", time.Time{}, bytes.NewReader(data))
 		return
 	}
 	if im.SuseNFS {

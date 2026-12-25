@@ -26,6 +26,7 @@ jobs:
         run: |
           sh scripts/build.sh
           go test ./...
+          (cd agent/linux && go vet ./... && go test ./...)
       - name: Build release files
         run: VERSION="${GITHUB_REF_NAME}" sh scripts/build.sh
       - name: Checksums

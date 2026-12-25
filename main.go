@@ -59,22 +59,34 @@ type Config struct {
 }
 
 type Image struct {
-	ID     string    `json:"id"`
-	Name   string    `json:"name"`
-	Path   string    `json:"path"`
-	Size   int64     `json:"size"`
-	Linked bool      `json:"linked"` // true = file stays where it is
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Path   string `json:"path"`
+	Size   int64  `json:"size"`
+	Linked bool   `json:"linked"` // true = file stays where it is
+	// Folder: the image is an unpacked folder on this computer, not an ISO file.
+	// It is always linked (Bootbeam never deletes it) and cannot be used for
+	// anything that needs the ISO in one piece (iSCSI, memdisk, RAM download).
+	Folder bool      `json:"folder,omitempty"`
 	Distro string    `json:"distro"`
 	Mode   string    `json:"mode"` // linux | wimboot | winnt32 | memdisk | sanboot | none
 	Wim    []wimFile `json:"wim,omitempty"`
 	// PEImage names the Windows installer image whose Windows PE runs Setup
-	// for a Windows 2000/XP/2003 (winnt32) image. Empty picks the newest
-	// installed Windows PE of the same architecture.
+	// for a Windows 2000/2003/XP (winnt32) image. Empty picks the best
+	// installed Windows PE of the same architecture (Windows 7 first).
 	PEImage string `json:"peImage,omitempty"`
 	// Windows install media. Empty Share = serve the ISO itself over the
 	// built-in share; otherwise use this existing SMB path (\server\share[\dir]).
-	// Drivers turns on the selected driver folders for this Windows image.
-	Drivers   bool   `json:"drivers,omitempty"`
+	// Drivers turns on the selected driver folders for this Windows image:
+	// they are loaded into Windows PE, and for wimboot images Setup also
+	// installs them into the new Windows.
+	Drivers bool `json:"drivers,omitempty"`
+	// XPDrivers, for Windows 2000/XP/2003 (winnt32) images: pack the network
+	// and storage drivers included on that ISO into a cabinet that starts with
+	// Windows PE, then unpack it with expand.exe and load the drivers with
+	// drvload before wpeinit. They are loaded into Windows PE only, not into
+	// the installed system.
+	XPDrivers bool   `json:"xpDrivers,omitempty"`
 	Arch      string `json:"arch,omitempty"` // Windows: x86, amd64 or arm64, read from the media
 	Share     string `json:"share,omitempty"`
 	ShareUser string `json:"shareUser,omitempty"`
@@ -88,6 +100,7 @@ type Image struct {
 	ArchHook bool     `json:"archHook,omitempty"`
 	SuseNFS  bool     `json:"suseNfs,omitempty"`
 	NixLoop  bool     `json:"nixLoop,omitempty"`
+	DebLoop  bool     `json:"debLoop,omitempty"`
 	HookArgs string   `json:"hookArgs,omitempty"`
 	Kernel   string   `json:"kernel"`
 	Initrds  []string `json:"initrds"`
@@ -228,12 +241,15 @@ type App struct {
 	// client IP.
 	transfers map[string]*Transfer
 	// agents holds the WinPE helpers, keyed by the computer's MAC.
-	agents    map[string]*agentConn
-	upd       updateInfo               // newest release found on GitHub
-	captures  map[string]*captureState // disk captures, keyed by the computer's MAC
-	agentSeq  int
-	subs      map[chan struct{}]bool
-	isos      map[string]*isoFS
+	agents   map[string]*agentConn
+	upd      updateInfo               // newest release found on GitHub
+	captures map[string]*captureState // disk captures, keyed by the computer's MAC
+	agentSeq int
+	subs     map[chan struct{}]bool
+	isos     map[string]*isoFS
+	// xpdMu guards xpdCache, the pre-built Windows XP/2003 driver bundles.
+	xpdMu     sync.Mutex
+	xpdCache  map[string]*xpdCacheEntry
 	ipxe      map[string]string
 	sbBusy    bool // the signed Secure Boot loaders are being downloaded
 	running   bool
@@ -273,6 +289,10 @@ type App struct {
 	nbMu sync.Mutex // guards nb
 	nb   []io.Closer
 
+	// logFile is the copy of the log in the data folder, closed before a reset
+	// deletes the folder.
+	logFile *os.File
+
 	shutdown     chan struct{}
 	shutdownOnce sync.Once
 	shutdownDone chan struct{}
@@ -292,7 +312,7 @@ const risNote = "Boots Windows 2000/XP/2003 Setup from the ISO with Syslinux mem
 // another installed installer image and runs the media's own winnt32.exe from
 // the share. Setup copies its files to the target disk, which means neither
 // the ISO nor the installed system is read over the network afterwards.
-const winnt32Note = "Starts a Windows PE from another Windows installer image, connects to this ISO's share and runs its own winnt32.exe. A 32-bit Windows 8/8.1 Windows PE works best (Windows 10 PE cannot run winnt32). Setup copies the files to the first hard disk, so the ISO is never loaded into RAM and text-mode Setup needs no network. The first hard disk is erased. BIOS only."
+const winnt32Note = "Starts a Windows PE from another Windows installer image, connects to this ISO's share and runs its own winnt32.exe. A Windows 7 Windows PE of the same bitness (32-bit for 32-bit media) works best for old hardware; Windows 8/8.1 PE also runs winnt32, but Windows 10/11 PE cannot. Driver folders can be loaded into this PE. Setup copies its files to the first hard disk, so the ISO is never loaded into RAM and text-mode Setup needs no network. The first hard disk is erased. BIOS only."
 
 func randHex(n int) string {
 	b := make([]byte, n)
@@ -428,6 +448,22 @@ func newApp(dir, port string) (*App, error) {
 	for _, im := range a.st.Images {
 		if im.Mode == "wimboot" && strings.Contains(im.Note, "does not serve it") {
 			im.Note = wimbootNote
+			changed = true
+		}
+	}
+	// Images added before the Windows 7 PE preference still carry the old
+	// winnt32 description. Update that text once, on load.
+	for _, im := range a.st.Images {
+		if im.Mode == "winnt32" && strings.Contains(im.Note, "32-bit Windows 8/8.1 Windows PE works best") {
+			im.Note = winnt32Note
+			changed = true
+		}
+	}
+	// Windows Vista and later media use their own Windows PE; clear a borrowed
+	// PE choice saved by older versions so the image boots its own boot.wim.
+	for _, im := range a.st.Images {
+		if im.Mode == "wimboot" && im.PEImage != "" {
+			im.PEImage = ""
 			changed = true
 		}
 	}
@@ -582,7 +618,7 @@ func newApp(dir, port string) (*App, error) {
 		if im.Mode != "wimboot" {
 			continue
 		}
-		base := strings.TrimSuffix(filepath.Base(im.Path), filepath.Ext(im.Path))
+		base := imageBase(im)
 		if !looksAutoName(im.Name) && im.Name != base {
 			continue
 		}
@@ -594,7 +630,7 @@ func newApp(dir, port string) (*App, error) {
 			im.Name = n
 			changed = true
 		}
-		iso.f.Close()
+		iso.close()
 	}
 	// Older Windows images do not have their architecture recorded yet.
 	for _, im := range a.st.Images {
@@ -606,7 +642,7 @@ func newApp(dir, port string) (*App, error) {
 				im.Arch = arch
 				changed = true
 			}
-			iso.f.Close()
+			iso.close()
 		}
 	}
 	// Windows 2000/XP/2003 media used to be added as direct (sanboot) images,
@@ -622,12 +658,12 @@ func newApp(dir, port string) (*App, error) {
 		}
 		arch := risArch(iso)
 		if arch == "" {
-			iso.f.Close()
+			iso.close()
 			continue
 		}
-		base := strings.TrimSuffix(filepath.Base(im.Path), filepath.Ext(im.Path))
+		base := imageBase(im)
 		name, rc := detect(iso, base)
-		iso.f.Close()
+		iso.close()
 		im.Mode = "winnt32"
 		im.Distro = "Windows 2000 / XP / 2003"
 		im.Arch = arch
@@ -648,9 +684,9 @@ func newApp(dir, port string) (*App, error) {
 		if err != nil {
 			continue
 		}
-		base := strings.TrimSuffix(filepath.Base(im.Path), filepath.Ext(im.Path))
+		base := imageBase(im)
 		name, rc := detect(iso, base)
-		iso.f.Close()
+		iso.close()
 		if rc.Mode != "linux" {
 			continue
 		}
@@ -667,6 +703,7 @@ func newApp(dir, port string) (*App, error) {
 		im.ArchHook = rc.ArchHook
 		im.SuseNFS = rc.SuseNFS
 		im.NixLoop = rc.NixLoop
+		im.DebLoop = rc.DebLoop
 		im.HookArgs = rc.HookArgs
 		im.Args = rc.Args
 		im.SMBArgs = rc.SMBArgs
@@ -1270,7 +1307,11 @@ func (a *App) stopNetboot() {
 }
 
 func (a *App) signalShutdown() {
-	a.shutdownOnce.Do(func() { close(a.shutdown) })
+	a.shutdownOnce.Do(func() {
+		if a.shutdown != nil {
+			close(a.shutdown)
+		}
+	})
 }
 
 func (a *App) setAutoStart(v bool) {
@@ -1375,6 +1416,7 @@ func main() {
 			lf.Truncate(0)
 			lf.Seek(0, io.SeekStart)
 		}
+		a.logFile = lf
 		log.SetOutput(io.MultiWriter(os.Stderr, lf))
 		log.Printf("---- Bootbeam started ----")
 	}
@@ -1451,4 +1493,13 @@ func renameLegacy(s string) string {
 		s = strings.ReplaceAll(s, r[0], r[1])
 	}
 	return s
+}
+
+// imageBase is the file or folder name an image was added from, without the
+// extension of an ISO file (a folder name such as "Win10.x64" keeps its dot).
+func imageBase(im *Image) string {
+	if im.Folder {
+		return filepath.Base(im.Path)
+	}
+	return strings.TrimSuffix(filepath.Base(im.Path), filepath.Ext(im.Path))
 }

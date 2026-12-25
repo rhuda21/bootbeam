@@ -73,6 +73,7 @@
       <a class="navlink" href="#/images" data-view="images"><svg class="ico"><use href="#i-disc"/></svg>Images<span class="tag" id="tagImages" hidden></span></a>
       <div class="navsep">Network</div>
       <a class="navlink" href="#/dhcp" data-view="dhcp"><svg class="ico"><use href="#i-net"/></svg>DHCP<span class="tag" id="tagDhcp" hidden></span></a>
+      <a class="navlink" href="#/http" data-view="http"><svg class="ico"><use href="#i-upload"/></svg>HTTP<span class="tag" id="tagHttp" hidden></span></a>
       <div class="navsep">File sharing</div>
       <a class="navlink" href="#/smb" data-view="smb"><svg class="ico"><use href="#i-folder"/></svg>SMB<span class="tag" id="tagSmb" hidden></span></a>
       <a class="navlink" href="#/nfs" data-view="nfs"><svg class="ico"><use href="#i-share"/></svg>NFS<span class="tag" id="tagNfs" hidden></span></a>
@@ -99,24 +100,19 @@
   </aside>
 
   <div class="content">
+    <div class="lampbar" id="lampbar" aria-label="Server and services"></div>
     <main>
       <div id="banner" class="banner" role="alert" hidden></div>
 
       <!-- Overview -->
       <section class="page" id="page-overview" hidden>
         <div class="pagehead">
-          <div><h1>Overview</h1><p>Everything Bootbeam is doing right now, at a glance.</p></div>
+          <div><h1>Boot a computer</h1><p>Three steps. Each one shows what to do next.</p></div>
         </div>
-        <div class="tiles" id="tiles"></div>
-        <div class="grid2">
-          <div class="stack">
-            <div class="card"><div class="cardhead"><h2>Live now</h2><span class="count" id="liveCount">0</span></div><div id="liveList"></div></div>
-            <div class="card"><div class="cardhead"><h2>Services</h2><a class="link small" href="#/status">Details</a></div><div class="services" id="services"></div></div>
-          </div>
-          <div class="stack">
-            <div class="card"><div class="cardhead"><h2>Next boot</h2></div><div id="nextBootBox" class="flow"></div></div>
-            <div class="card"><div class="cardhead"><h2>Recent activity</h2><a class="link small" href="#/activity">See all</a></div><div class="feed" id="recentFeed"></div></div>
-          </div>
+        <ol class="wiz" id="wiz"></ol>
+        <div class="grid2 even">
+          <div class="card"><div class="cardhead"><h2>Live now</h2><span class="count" id="liveCount">0</span></div><div id="liveList"></div></div>
+          <div class="card"><div class="cardhead"><h2>Recent activity</h2><a class="link small" href="#/activity">See all</a></div><div class="feed" id="recentFeed"></div></div>
         </div>
       </section>
 
@@ -137,7 +133,7 @@
       <!-- Images -->
       <section class="page" id="page-images" hidden>
         <div class="pagehead">
-          <div><h1>Images</h1><p>ISO files that computers can boot. Drop an ISO anywhere on this page to add it. Drag cards to change the boot menu order.</p></div>
+          <div><h1>Images</h1><p>Drop an ISO anywhere on this page to add it.</p></div>
         </div>
         <button class="drop" id="drop" type="button">
           <span class="bubble"><svg class="ico lg"><use href="#i-upload"/></svg></span>
@@ -145,30 +141,43 @@
         </button>
         <input type="file" id="file" accept=".iso" multiple hidden>
         <div class="inputrow">
-          <input type="text" id="pathInput" placeholder="Or type the full path of an ISO already on this computer" aria-label="Path of an ISO" autocomplete="off">
+          <input type="text" id="pathInput" placeholder="Or type the full path of an ISO file or an unpacked installer folder on this computer" aria-label="Path of an ISO or folder" autocomplete="off">
           <button class="btn ghost" id="pathBtn" type="button">Add by path</button>
         </div>
-        <div class="imgfilters">
-          <div class="search imgsearch"><svg class="ico"><use href="#i-search"/></svg><input type="text" id="imgSearch" placeholder="Search images by name, distro or kind" aria-label="Search images" autocomplete="off"></div>
-          <select id="imgType" aria-label="Filter images by type">
-            <option value="">All types</option>
-            <option value="windows">Windows installers</option>
-            <option value="xp">Windows 2000/XP/2003</option>
-            <option value="linux">Linux live systems</option>
-            <option value="other">Other or unsupported</option>
-          </select>
-          <select id="imgSource" aria-label="Filter images by where they read files from">
-            <option value="">Any file source</option>
-            <option value="smb">SMB share</option>
-            <option value="nfs">NFS share</option>
-            <option value="ram">Copied into RAM</option>
-            <option value="direct">Direct HTTP</option>
-            <option value="none">No source</option>
-          </select>
+        <div class="imgbar">
+          <div class="search imgsearch"><svg class="ico"><use href="#i-search"/></svg><input type="text" id="imgSearch" placeholder="Search by name, distro or kind" aria-label="Search images" autocomplete="off"></div>
+          <div class="seg" id="imgChips" role="group" aria-label="Show images of one kind"></div>
+          <div class="imgmore2">
+            <select id="imgArch" aria-label="Filter by 32-bit or 64-bit">
+              <option value="">Any bitness</option>
+              <option value="x86">32-bit</option>
+              <option value="amd64">64-bit</option>
+              <option value="arm64">ARM64</option>
+            </select>
+            <select id="imgSource" aria-label="Filter by where files are read from">
+              <option value="">Reads from anywhere</option>
+              <option value="smb">SMB share</option>
+              <option value="nfs">NFS share</option>
+              <option value="ram">Copied into RAM</option>
+              <option value="direct">Direct HTTP</option>
+              <option value="none">No source</option>
+            </select>
+            <select id="imgState" aria-label="Filter by state">
+              <option value="">Any state</option>
+              <option value="use">In use now</option>
+              <option value="auto">Automatic install on</option>
+              <option value="attention">Needs attention</option>
+            </select>
+            <select id="imgSort" aria-label="Sort images">
+              <option value="menu">Boot menu order</option>
+              <option value="name">Name A to Z</option>
+              <option value="size">Largest first</option>
+            </select>
+          </div>
           <button class="btn ghost sm" id="imgClearFilters" type="button" hidden>Clear filters</button>
           <span class="count" id="imgCount"></span>
         </div>
-        <p class="hint imgorderhint" id="imgOrderHint" hidden>Drag a card by its handle, or use its arrows, to change the order of the boot menu.</p>
+        <p class="hint imgorderhint" id="imgOrderHint" hidden>Drag a row by its handle, or use its arrows, to change the order of the boot menu.</p>
         <div class="imgs" id="images"></div>
       </section>
 
@@ -190,30 +199,47 @@
             <p class="hint" id="dhcpModeHint">ProxyDHCP is the default. Your router continues to assign client addresses.</p>
           </div>
           <div class="card">
-            <div class="cardhead"><h2>Full DHCP settings</h2></div>
-            <p class="sub">Leave a field empty to keep the automatic value from the selected network connection. These options apply to the full DHCP server only; proxyDHCP never hands out addresses.</p>
-            <form id="dhcpForm" class="formgrid">
-              <label class="field">First pool address<input id="dhcpPoolStart" type="text" placeholder="Auto (e.g. 192.168.1.2)" autocomplete="off" spellcheck="false"></label>
-              <label class="field">Last pool address<input id="dhcpPoolEnd" type="text" placeholder="Auto (e.g. 192.168.1.254)" autocomplete="off" spellcheck="false"></label>
-              <label class="field">Gateway (router)<input id="dhcpGateway" type="text" placeholder="Auto — this computer" autocomplete="off" spellcheck="false"></label>
-              <label class="field">DNS servers (comma separated)<input id="dhcpDns" type="text" placeholder="Auto — this computer" autocomplete="off" spellcheck="false"></label>
-              <label class="field">Lease time (minutes)<input id="dhcpLeaseMins" type="number" min="1" max="525600" step="1" placeholder="Auto — 1440 (24 hours)"></label>
-              <label class="field">Domain name (optional)<input id="dhcpDomain" type="text" placeholder="e.g. lan" autocomplete="off" spellcheck="false"></label>
-              <div class="dactions span-all">
-                <button class="btn" type="submit">Save DHCP settings</button>
-                <button class="btn ghost" type="button" id="dhcpReset">Reset to automatic</button>
-              </div>
-            </form>
-            <p class="hint" id="dhcpFormHint">Use <span class="mono">none</span> for Gateway or DNS to leave that option out of the reply. The pool must sit inside the selected connection's subnet and cannot include this computer's address, the gateway or a DNS server. Full DHCP does not route internet traffic on its own; clients use the gateway you set here.</p>
+            <div class="cardhead"><h2>Active leases</h2><span class="count" id="dhcpLeaseCount">0</span></div>
+            <div id="dhcpLeases" class="flow"></div>
           </div>
-          <div class="card">
+          <div class="card wide">
+            <div class="cardhead"><h2>Full DHCP settings</h2></div>
+            <div class="wrow"><span class="sub">Pool, gateway, DNS servers, lease time and domain name for the full DHCP server.</span><button class="btn ghost sm" id="dhcpEdit" type="button">Edit settings</button></div>
+          </div>
+          <div class="card wide">
             <div class="cardhead"><h2>Effective settings</h2><span class="pill" id="dhcpCustomPill">Automatic</span></div>
             <p class="sub">What clients are offered right now on each selected network connection.</p>
             <div id="dhcpIfaces"></div>
           </div>
-          <div class="card">
-            <div class="cardhead"><h2>Active leases</h2><span class="count" id="dhcpLeaseCount">0</span></div>
-            <div id="dhcpLeases" class="flow"></div>
+        </div>
+      </section>
+
+      <!-- HTTP -->
+      <section class="page" id="page-http" hidden>
+        <div class="pagehead">
+          <div><h1>HTTP</h1><p>The web server used for network boot: iPXE menu and loaders, files read from images, whole-ISO byte ranges and this dashboard.</p></div>
+        </div>
+        <div class="stack">
+          <div class="card" id="httpHero"></div>
+          <div class="grid2">
+            <div class="card"><div class="cardhead"><h2>Traffic since start</h2><span class="pill" id="httpPill">–</span></div><div id="httpStats"></div></div>
+            <div class="card"><div class="cardhead"><h2>Listening on</h2></div><div id="httpAddr"></div></div>
+          </div>
+          <div class="card wide">
+            <div class="cardhead"><h2>NBD network disks</h2><span class="count" id="httpNbdCount">0</span></div>
+            <div id="httpNbd"></div>
+            <p class="hint">Debian and Kali installer images attach the ISO to the installer as a network block device (<span class="mono">/dev/nbd0</span>). The helper inside the installer reads the ISO blocks it needs from <span class="mono">/iso/&lt;id&gt;.iso</span> over HTTP Range requests, so nothing is copied into RAM. Other Linux images keep using NFS when it is available; NBD is only used for these installer discs because their kernel has no NFS client.</p>
+          </div>
+          <div class="card wide">
+            <div class="cardhead"><h2>Images read over HTTP</h2><span class="count" id="httpImgCount">0</span></div>
+            <div id="httpImages"></div>
+          </div>
+          <div class="card wide">
+            <div class="cardhead"><h2>About this service</h2></div>
+            <details class="fold" open><summary>What it does</summary><div class="body"><p>Bootbeam's HTTP server answers the iPXE boot menu, iPXE loader files, files taken out of images (<span class="mono">/f/</span>), Windows PE files, initrd hooks, driver bundles, automatic-install answer files, whole ISO files with Range support (<span class="mono">/iso/</span>) and this dashboard. Boot paths are open to boot clients on the network; the dashboard API needs the access token.</p></div></details>
+            <details class="fold"><summary>NBD network disk</summary><div class="body"><p>For Debian and Kali installer discs, a small helper in the installer's initrd starts a local NBD service and connects it to the kernel's <span class="mono">/dev/nbd0</span>. Each block the kernel reads becomes an HTTP Range request to <span class="mono">/iso/&lt;id&gt;.iso</span> on this server. The ISO is never copied into RAM, and the HTTP service must stay reachable from the installer while it runs.</p></div></details>
+            <details class="fold"><summary>Ports and firewall</summary><div class="body"><p>HTTP uses TCP on the port shown above (default 8080). Allow it inbound on the boot network. DHCP points PXE firmware at this address for <span class="mono">boot.ipxe</span>.</p></div></details>
+            <details class="fold"><summary>Why is it always on?</summary><div class="body"><p>The dashboard is served by the same HTTP server, so it stays on while Bootbeam runs even when the network boot server switch is off. Only boot paths are counted in the traffic above; dashboard polling is not.</p></div></details>
           </div>
         </div>
       </section>
@@ -230,9 +256,9 @@
             <div class="card"><div class="cardhead"><h2>Computers using SMB</h2><span class="count" id="smbUserCount">0</span></div><div id="smbUsers"></div></div>
           </div>
           <div class="card flow" id="smbWin" hidden></div>
-          <div class="card">
+          <div class="card wide">
             <div class="cardhead"><h2>Troubleshooting</h2></div>
-            <details class="fold"><summary>WinPE says "System error 1326" or "logon failure"</summary><div class="body"><p>The user name or password WinPE used was rejected. Bootbeam fills these in automatically for its own share, so this usually means an image has an external install share set with the wrong account. Open the image and check its install share, or clear it to use the built-in one.</p></div></details>
+            <details class="fold" open><summary>WinPE says "System error 1326" or "logon failure"</summary><div class="body"><p>The user name or password WinPE used was rejected. Bootbeam fills these in automatically for its own share, so this usually means an image has an external install share set with the wrong account. Open the image and check its install share, or clear it to use the built-in one.</p></div></details>
             <details class="fold"><summary>WinPE says "System error 53" or cannot find the network path</summary><div class="body"><p>WinPE could not reach this computer on port 445. Check that the SMB service above is running, that the firewall allows inbound TCP 445 on the boot network, and that both computers are on the same network.</p></div></details>
             <details class="fold"><summary>"Port 445 is in use"</summary><div class="body"><p>On Windows, the built-in Server service owns TCP 445. Either let Windows share the files itself (Windows file sharing mode below, needs Administrator), or free the port, which temporarily stops file and printer sharing on this computer.</p></div></details>
             <details class="fold"><summary>The share is idle even though the server is on</summary><div class="body"><p>That is normal when no image needs it. The share starts only when an image uses it: a Windows installer, or a Linux image that reads its files over SMB and is not set to copy the ISO into RAM.</p></div></details>
@@ -251,7 +277,7 @@
             <div class="card"><div class="cardhead"><h2>Exports</h2><span class="count" id="nfsExportCount">0</span></div><div id="nfsExports"></div></div>
             <div class="card"><div class="cardhead"><h2>Computers reading over NFS</h2><span class="count" id="nfsUserCount">0</span></div><div id="nfsUsers"></div></div>
           </div>
-          <div class="card">
+          <div class="card wide">
             <div class="cardhead"><h2>About this service</h2></div>
             <details class="fold" open><summary>What it does</summary><div class="body"><p>Bootbeam exports each compatible image read-only as <span class="mono">/&lt;image id&gt;</span>. The live system mounts it at boot, so the ISO does not have to be copied into the computer's RAM.</p></div></details>
             <details class="fold"><summary>Ports and firewall</summary><div class="body"><p>NFSv3 uses the portmapper on 111, mountd on 20048 and nfsd on 2049, TCP and UDP. If a client hangs at "Mounting", allow those inbound on the boot network.</p></div></details>
@@ -267,30 +293,16 @@
         </div>
         <div class="stack">
           <div class="card" id="iscsiHero"></div>
-          <div class="card"><div class="cardhead"><h2>Targets</h2><span class="count" id="iscsiTargetCount">0</span></div><div id="iscsiTargets"></div></div>
-          <div class="card"><div class="cardhead"><h2>Access</h2></div><p class="hint">ISO targets are read-only; virtual disks are writable. There is no CHAP authentication. Use only on a trusted boot network. The listener starts with the network boot server and binds to the selected interfaces.</p></div>
+          <div class="card wide"><div class="cardhead"><h2>Targets</h2><span class="count" id="iscsiTargetCount">0</span></div><div id="iscsiTargets"></div></div>
+          <div class="card wide"><div class="cardhead"><h2>Access</h2></div><p class="hint">ISO targets are read-only; virtual disks are writable. There is no CHAP authentication. Use only on a trusted boot network. The listener starts with the network boot server and binds to the selected interfaces.</p></div>
         </div>
       </section>
 
       <!-- Virtual disks -->
       <section class="page" id="page-disks" hidden>
-        <div class="pagehead"><div><h1>Disks</h1><p>Create writable iSCSI hard disks and add them to the PXE boot menu.</p></div></div>
+        <div class="pagehead"><div><h1>Disks</h1><p>Create writable iSCSI hard disks and add them to the PXE boot menu.</p></div>
+          <button class="btn" id="diskNew" type="button">New virtual disk</button></div>
         <div class="stack">
-          <div class="card">
-            <div class="cardhead"><h2>New virtual disk</h2></div>
-            <form id="iscsiDiskForm" class="formgrid">
-              <label class="field">Disk name (optional for existing image)<input id="iscsiDiskName" type="text" maxlength="80" placeholder="Debian workstation"></label>
-              <label class="field">Capacity (GB) for a new disk<input id="iscsiDiskSize" type="number" min="1" max="2048" step="1" value="32"></label>
-              <label class="field">Format for a new disk<select id="iscsiDiskFormat">
-                <option value="vhd-fixed" selected>Fixed VHD (preallocated)</option>
-                <option value="vhd-dynamic">Dynamic VHD (expands as written)</option>
-                <option value="vhdx-dynamic">Dynamic VHDX (expands as written)</option>
-              </select></label>
-              <label class="field">Existing VHD / VHDX path (optional)<input id="iscsiDiskPath" type="text" placeholder="D:\\VMs\\workstation.vhd or .vhdx"></label>
-              <button class="btn" type="submit">Create or add disk</button>
-            </form>
-            <p class="hint">Leave the path empty to create a blank disk in the selected format. Or add an existing fixed or dynamic VHD, or a fixed or dynamic VHDX, by its path on this server. Differencing disks with a parent and VHDX files with an unflushed log are rejected. Clients use the same read-only base with a persistent writable sparse overlay per MAC address, so untouched clients use almost no disk space. Linked images are not copied, resized, committed, or deleted by Bootbeam. Disk expansion is available only for managed fixed VHDs before the first overlay exists.</p>
-          </div>
           <div class="card"><div class="cardhead"><h2>Virtual disks</h2><span class="count" id="iscsiDiskCount">0</span></div><div id="iscsiDisks"></div></div>
           <div class="card">
             <div class="cardhead"><h2>Client overlays</h2><span class="count" id="overlayCount">0</span></div>
@@ -303,15 +315,15 @@
 
       <!-- Drivers -->
       <section class="page" id="page-drivers" hidden>
-        <div class="pagehead"><div><h1>Drivers</h1><p>Network and storage drivers for Windows images. Put each driver in its own folder, pick which ones to use, then turn them on per image.</p></div>
+        <div class="pagehead"><div><h1>Drivers</h1><p>Network and storage drivers for Windows images. Put each driver in its own folder, pick which ones to use, then turn them on per image. They load into Windows PE; Windows Vista and later installers also get them in Setup.</p></div>
           <button class="btn ghost" id="drvRescan" type="button">Rescan folder</button></div>
         <div class="stack">
-          <div class="card">
+          <div class="card wide">
             <div class="cardhead"><h2>Driver folders found</h2><span class="count" id="drvCount">0</span></div>
             <div id="drvPick" class="flow"></div>
             <div id="drvPlan" class="flow"></div>
           </div>
-          <div class="card"><div class="cardhead"><h2>How it works</h2></div>
+          <div class="card wide"><div class="cardhead"><h2>How it works</h2></div>
             <p class="hint" id="drvHelp"></p></div>
         </div>
       </section>
@@ -386,6 +398,11 @@
               <dl class="kv" id="aboutKv"></dl>
             </div>
             <div class="card">
+              <div class="cardhead"><h2>Reset Bootbeam</h2></div>
+              <p class="sub">Stop all network services, erase images, disks, drivers, overlays and settings, and recreate an empty data folder. Linked files outside the data folder are kept. Bootbeam stops when the reset finishes.</p>
+              <button class="btn danger solid" id="resetBtn" type="button">Reset Bootbeam</button>
+            </div>
+            <div class="card">
               <div class="cardhead"><h2>Quit Bootbeam</h2></div>
               <p class="sub">Stop all network services, quit the Bootbeam process and close the Bootbeam dashboard window.</p>
               <button class="btn danger" id="quitBtn" type="button">Quit Bootbeam</button>
@@ -408,6 +425,45 @@
 </div>
 
 <!-- Automatic install -->
+<dialog id="dhcpDialog" class="dialog">
+  <div class="dbody">
+    <div class="dhd"><div><h2>Full DHCP settings</h2></div></div>
+    <p class="sub">Leave a field empty to keep the automatic value from the selected network connection. These options apply to the full DHCP server only; proxyDHCP never hands out addresses.</p>
+            <form id="dhcpForm" class="formgrid">
+              <label class="field">First pool address<input id="dhcpPoolStart" type="text" placeholder="Auto (e.g. 192.168.1.2)" autocomplete="off" spellcheck="false"></label>
+              <label class="field">Last pool address<input id="dhcpPoolEnd" type="text" placeholder="Auto (e.g. 192.168.1.254)" autocomplete="off" spellcheck="false"></label>
+              <label class="field">Gateway (router)<input id="dhcpGateway" type="text" placeholder="Auto — this computer" autocomplete="off" spellcheck="false"></label>
+              <label class="field">DNS servers (comma separated)<input id="dhcpDns" type="text" placeholder="Auto — this computer" autocomplete="off" spellcheck="false"></label>
+              <label class="field">Lease time (minutes)<input id="dhcpLeaseMins" type="number" min="1" max="525600" step="1" placeholder="Auto — 1440 (24 hours)"></label>
+              <label class="field">Domain name (optional)<input id="dhcpDomain" type="text" placeholder="e.g. lan" autocomplete="off" spellcheck="false"></label>
+              <div class="dactions span-all">
+                <button class="btn" type="submit">Save DHCP settings</button>
+                <button class="btn ghost" type="button" id="dhcpReset">Reset to automatic</button>
+                <button class="btn ghost" type="button" id="dhcpCancel">Close</button>
+              </div>
+            </form>
+            <p class="hint" id="dhcpFormHint">Use <span class="mono">none</span> for Gateway or DNS to leave that option out of the reply. The pool must sit inside the selected connection's subnet and cannot include this computer's address, the gateway or a DNS server. Full DHCP does not route internet traffic on its own; clients use the gateway you set here.</p>
+  </div>
+</dialog>
+
+<dialog id="diskDialog" class="dialog">
+  <div class="dbody">
+    <div class="dhd"><div><h2>New virtual disk</h2></div></div>
+    <form id="iscsiDiskForm" class="formgrid">
+              <label class="field">Disk name (optional for existing image)<input id="iscsiDiskName" type="text" maxlength="80" placeholder="Debian workstation"></label>
+              <label class="field">Capacity (GB) for a new disk<input id="iscsiDiskSize" type="number" min="1" max="2048" step="1" value="32"></label>
+              <label class="field">Format for a new disk<select id="iscsiDiskFormat">
+                <option value="vhd-fixed" selected>Fixed VHD (preallocated)</option>
+                <option value="vhd-dynamic">Dynamic VHD (expands as written)</option>
+                <option value="vhdx-dynamic">Dynamic VHDX (expands as written)</option>
+              </select></label>
+              <label class="field">Existing VHD / VHDX path (optional)<input id="iscsiDiskPath" type="text" placeholder="D:\\VMs\\workstation.vhd or .vhdx"></label>
+              <div class="dactions span-all"><button class="btn" type="submit">Create or add disk</button><button class="btn ghost" type="button" id="diskCancel">Cancel</button></div>
+            </form>
+            <p class="hint">Leave the path empty to create a blank disk in the selected format. Or add an existing fixed or dynamic VHD, or a fixed or dynamic VHDX, by its path on this server. Differencing disks with a parent and VHDX files with an unflushed log are rejected. Clients use the same read-only base with a persistent writable sparse overlay per MAC address, so untouched clients use almost no disk space. Linked images are not copied, resized, committed, or deleted by Bootbeam. Disk expansion is available only for managed fixed VHDs before the first overlay exists.</p>
+  </div>
+</dialog>
+
 <dialog id="installDialog" class="dialog">
   <form id="installForm" method="dialog">
     <div class="dhd"><div><h2>Automatic install</h2><p class="sub" id="installImage"></p></div></div>
@@ -521,6 +577,20 @@
     <div class="dhd"><div><h2 id="askTitle"></h2></div></div>
     <div id="askText" class="sub"></div>
     <div class="dfoot"><button class="btn ghost" id="askNo" type="button">Cancel</button><button class="btn" id="askYes" type="submit">OK</button></div>
+  </form>
+</dialog>
+
+<!-- Reset confirm -->
+<dialog id="resetDialog" class="dialog small">
+  <form id="resetForm">
+    <div class="dhd"><div><h2>Confirm reset</h2></div></div>
+    <div class="sub">
+      <p>This permanently erases all images, disks, overlays, drivers, saved settings and remembered computers in the Bootbeam data folder.</p>
+      <p>Type <b>RESET</b> to confirm. Bootbeam will stop when it finishes.</p>
+    </div>
+    <label class="field">Confirmation
+      <input id="resetConfirm" type="text" placeholder="RESET" autocomplete="off" spellcheck="false" autocapitalize="characters"></label>
+    <div class="dfoot"><button class="btn ghost" id="resetCancel" type="button">Cancel</button><button class="btn danger solid" id="resetGo" type="submit" disabled>Reset Bootbeam</button></div>
   </form>
 </dialog>
 

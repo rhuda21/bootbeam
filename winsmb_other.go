@@ -22,3 +22,6 @@ func (a *App) windowsSMBUnshare()         {}
 func (a *App) windowsSMBRestoreShares()   {}
 func (a *App) windowsSMBReleaseMounts()   {}
 func (a *App) windowsSMBForget(id string) {}
+func (a *App) windowsSMBReset(winSMB, serverStopped, startedService bool) error {
+	return nil
+}

@@ -260,6 +260,9 @@ var (
 // (path, size and modification time), because it takes a few reads inside the
 // 4 GB squashfs.
 func nixHookArchive(iso *isoFS) ([]byte, error) {
+	if iso.f == nil {
+		return nil, errors.New("NixOS needs the ISO file, not a folder")
+	}
 	key := fmt.Sprintf("%s|%d|%d", iso.f.Name(), iso.size, iso.modTime.UnixNano())
 	nixCacheMu.Lock()
 	defer nixCacheMu.Unlock()

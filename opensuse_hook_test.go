@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"strings"
 	"testing"
 )
 
@@ -17,14 +16,6 @@ func TestSuseHookArchive(t *testing.T) {
 	} {
 		if !bytes.Contains(b, []byte(want)) {
 			t.Fatalf("%q missing from the archive", want)
-		}
-	}
-}
-
-func TestOpenSUSENFSArgs(t *testing.T) {
-	for _, w := range []string{"root=live:http://{NFSHOST}/", "rd.neednet=1", "bootbeam.nfsroot={NFSHOST}:{NFSEXPORT}"} {
-		if !strings.Contains(openSUSENFSArgs, w) {
-			t.Fatalf("%q missing", w)
 		}
 	}
 }

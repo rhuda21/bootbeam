@@ -296,7 +296,7 @@ func (a *App) serviceViews() []svcView {
 		running, bootIPs, bootFails, a.svc.snapshot("tftp")))
 
 	httpView := svcView{ID: "http", Name: "HTTP", State: "on",
-		Summary: "Serves the boot menu, files inside ISOs, Windows PE files and this page.",
+		Summary: "Serves the boot menu, files inside ISOs, ISO byte ranges for Debian installer NBD network disks, Windows PE files and this page.",
 		Detail:  "Always on while Bootbeam runs. Boot files are open on the boot network; the dashboard API needs the access token.",
 		Stats:   a.svc.snapshot("http")}
 	if text := listenText(httpAddr, httpPort); text != "" {

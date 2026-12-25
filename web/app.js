@@ -162,6 +162,7 @@ const PHASES = ['Menu', 'Loading', 'Booting', 'Running'];
 // Where does an image read its files from right now?
 function transport(im) {
   if (im.mode === 'none') return { kind: 'none', label: 'Not supported', detail: 'Bootbeam could not find a way to boot this ISO.' };
+  if (im.debLoop) return { kind: 'direct', label: 'NBD network disk (over HTTP)', detail: 'The installer reads the ISO on demand over HTTP as a network block device. Nothing is copied into RAM.' };
   if (im.mode === 'sanboot') return { kind: 'direct', label: 'Whole ISO over HTTP', detail: 'The ISO is attached as a virtual disc. Experimental, and slow on big images.' };
   if (im.mode === 'memdisk') return { kind: 'ram', label: 'Whole ISO into RAM', detail: 'Windows 2000/XP/2003 Setup has no SMB boot path, so Syslinux memdisk emulates the CD from RAM (about the ISO size).' };
   if (im.mode === 'wimboot' || im.mode === 'winnt32') {
@@ -205,7 +206,7 @@ function serviceList() {
   return [
     legacy('dhcp', 'DHCP proxy', status.running, 'Tells PXE firmware which boot file to load.', ''),
     legacy('tftp', 'TFTP', status.running, 'Sends the small iPXE loader.', ''),
-    legacy('http', 'HTTP', true, 'Serves the boot menu, ISO files and this page.', ''),
+    legacy('http', 'HTTP', true, 'Serves the boot menu, ISO files, NBD network disk ranges and this page.', ''),
     legacy('smb', 'SMB', status.smb || status.winSMB, 'Windows install files, read-only.', ''),
     legacy('nfs', 'NFS', status.nfs, 'Linux live system files, read-only.', ''),
     legacy('iscsi', 'iSCSI', status.iscsi, 'ISO and virtual disk targets.', ''),
@@ -260,6 +261,23 @@ function smbState() {
   if (status.port445 === 'taken') return { tone: 'warn', pill: 'Port 445 busy', title: 'Port 445 is in use', text: 'Another program on this computer, usually Windows’ own file sharing, is using port 445, so Bootbeam cannot start its share.' };
   if (wantSMB()) return { tone: 'bad', pill: 'Not running', title: 'SMB should be running, but is not', text: 'An image needs the share but it did not start. Check the message at the top of the page, or restart the server.' };
   return { tone: 'off', pill: 'Idle', title: 'SMB is idle – nothing needs it', text: 'It starts by itself when you add a Windows installer or a Linux image that reads over SMB.' };
+}
+function httpState() {
+  const s = serviceByID('http');
+  if (s) {
+    if (s.state === 'on') return { tone: 'ok', pill: 'Running', title: 'HTTP server is running', text: s.summary || 'Serves the boot menu, files taken out of images, whole-ISO range requests for NBD network disks, Windows PE files and this dashboard.' };
+    if (s.state === 'disabled') return { tone: 'off', pill: 'Turned off', title: 'HTTP is turned off', text: s.detail || 'It was turned off when Bootbeam started.' };
+    if (s.state === 'error') return { tone: 'bad', pill: 'Not running', title: 'HTTP should be running, but is not', text: s.detail || 'Check the message at the top of the page.' };
+    return { tone: 'off', pill: 'Off', title: 'HTTP is off', text: s.detail || 'Turn Bootbeam on to start the web server.' };
+  }
+  return { tone: 'ok', pill: 'Running', title: 'HTTP server is running', text: 'Serves the boot menu, files taken out of images, whole-ISO range requests for NBD network disks, Windows PE files and this dashboard.' };
+}
+function httpListenAddrs() {
+  const s = serviceByID('http') || {};
+  if ((s.addrs || []).length) return s.addrs;
+  const port = String(status.httpPort || ':8080').replace(/^:/, '');
+  const ips = status.ips || [];
+  return ips.length ? ips.map((ip) => ip + ':' + port) : ['localhost:' + port];
 }
 function nfsState() {
   const s = serviceByID('nfs');
@@ -414,6 +432,7 @@ function renderRail() {
   const sOn = status.smb || status.winSMB;
   const svcState = (id) => (serviceByID(id) || {}).state;
   setTag('tagDhcp', svcState('dhcp') === 'on' ? 'on' : svcState('dhcp') === 'error' ? '!' : '', svcState('dhcp') === 'on' ? 'hot' : 'warn');
+  setTag('tagHttp', svcState('http') === 'on' ? 'on' : svcState('http') === 'error' ? '!' : '', svcState('http') === 'on' ? 'hot' : 'warn');
   setTag('tagSmb', sOn ? 'on' : svcState('smb') === 'error' ? '!' : '', sOn ? 'hot' : 'warn');
   setTag('tagNfs', status.nfs ? 'on' : svcState('nfs') === 'error' ? '!' : '', status.nfs ? 'hot' : 'warn');
   setTag('tagIscsi', status.iscsi ? 'on' : svcState('iscsi') === 'error' ? '!' : '', status.iscsi ? 'hot' : 'warn');
@@ -460,17 +479,40 @@ function liveRow(c) {
     statePill(c));
 }
 
+function renderWizard() {
+  const nb = bootTargetByID(status.nextBoot);
+  const bootable = images.filter((i) => i.mode !== 'none');
+  const seen = clients.length, active = clients.filter((c) => clientState(c) !== 'idle').length;
+  const done = [!!status.running, !!nb || (images.length > 0 && seen > 0), seen > 0];
+  const cur = status.running ? (images.length ? (seen ? 3 : 2) : 2) : 0;
+  const step = (n, title, state, ...body) => h('li', { class: 'ws ' + state }, h('span', { class: 'wn' }, state === 'done' ? '\u2713' : String(n)),
+    h('div', { class: 'wb' }, h('div', { class: 'wt' }, title), ...body));
+  const st = (i) => (done[i] && i !== 1) || (i === 1 && images.length && (nb || seen)) ? 'done' : (i === Math.min(cur, 2) ? 'now' : '');
+  const ips = (status.ips || []).join(', ');
+  const s1 = step(1, status.running ? 'Server is on' : 'Turn the server on', st(0),
+    h('div', { class: 'wrow' }, h('span', { class: 'sub' }, status.running ? 'Listening on ' + (ips || 'no connection') : 'Other computers can only boot while it is on.'),
+      h('button', { class: 'btn sm ' + (status.running ? 'ghost' : ''), type: 'button', onclick: () => $('power').click() }, status.running ? 'Turn off' : 'Turn on')));
+  const pick = bootable.slice(0, 5);
+  const s2 = step(2, 'Choose what to boot', st(1),
+    nb ? h('div', { class: 'wrow' }, h('span', {}, 'Next computer starts ', h('b', {}, nb.name)), h('button', { class: 'btn ghost sm', type: 'button', onclick: clearNextBoot }, 'Cancel'))
+      : h('p', { class: 'sub' }, images.length ? 'Pick one to skip the menu, or leave it and each computer picks from the boot menu.' : 'Add an ISO first.'),
+    pick.length ? table('minmax(0,1fr) 210px 80px auto', ['Image', 'Kind', 'Size', ''], pick.map((im) => [
+      h('b', {}, im.name), KIND[im.mode] || '', fmtSize(im.size),
+      h('button', { class: 'btn sm ' + (nb && nb.id === im.id ? 'on' : 'ghost'), type: 'button', onclick: () => setNextBoot(im) }, nb && nb.id === im.id ? 'Selected' : 'Boot next')])) : null,
+    h('div', { class: 'wrow' }, h('a', { class: 'link small', href: '#/images' }, images.length > 5 ? 'See all ' + images.length + ' images' : 'Manage images'),
+      h('a', { class: 'btn ghost sm', href: '#/images' }, 'Add ISO')));
+  const s3 = step(3, active ? active + ' computer' + (active > 1 ? 's' : '') + ' booting' : 'Boot the computer', st(2),
+    h('p', { class: 'sub' }, seen ? seen + ' seen so far. ' : '', 'Start it from its network, usually F12 or F8 at power-on. Your router is left alone.'));
+  $('wiz').replaceChildren(s1, s2, s3);
+}
+
 function renderOverview() {
   const active = clients.filter((c) => clientState(c) !== 'idle');
   const busy = clients.filter((c) => clientState(c) === 'busy');
   const total = totalHist[totalHist.length - 1] || 0;
   const ready = images.filter((i) => ['linux', 'wimboot', 'winnt32', 'memdisk', 'sanboot'].includes(i.mode)).length;
 
-  $('tiles').replaceChildren(
-    tile('Server', status.running ? 'On' : 'Off', status.running ? (status.ips || []).join(', ') || 'No connection' : 'Turn it on from the left', status.running ? 'on' : 'off'),
-    tile('Computers', h('span', {}, String(active.length), h('small', {}, ' active')), clients.length ? `${clients.length} seen, ${busy.length} transferring` : 'None have booted yet'),
-    tile('Images', String(images.length), images.length ? `${ready} ready to boot` : 'Add an ISO to begin'),
-    tile('Network', busy.length ? fmtRate(total) : 'Idle', busy.length ? `Sending to ${busy.length} computer${busy.length > 1 ? 's' : ''}` : 'No transfers right now', '', busy.length ? spark() : null));
+  renderWizard();
 
   // live list or getting-started steps
   const live = clients.filter((c) => clientState(c) !== 'idle').sort((x, y) => (clientState(x) === 'busy' ? 0 : 1) - (clientState(y) === 'busy' ? 0 : 1));
@@ -478,37 +520,29 @@ function renderOverview() {
   if (live.length) {
     $('liveList').replaceChildren(...live.map(liveRow));
   } else {
-    const steps = [
-      [!!status.running, 'Turn the server on', 'Use the switch at the bottom left.'],
-      [images.length > 0, 'Add an ISO', 'Go to Images and drop a Linux or Windows ISO.'],
-      [clients.length > 0, 'Boot another computer from its network', 'Usually F12 or F8 at power-on. Your router is left alone.'],
-    ];
-    const first = steps.findIndex((s) => !s[0]);
-    $('liveList').replaceChildren(
-      h('p', { class: 'sub' }, clients.length ? 'No computer is active at the moment. ' + clients.length + ' seen earlier – open Computers to see them.' : 'Nothing is happening yet. Here is how to get started:'),
-      h('ol', { class: 'steps' }, steps.map((s, i) => h('li', { class: s[0] ? 'done' : i === first ? 'now' : '' }, h('div', {}, h('b', {}, s[1]), h('div', {}, s[2]))))));
+    $('liveList').replaceChildren(h('p', { class: 'sub' }, clients.length ? 'No computer is active at the moment. ' + clients.length + ' seen earlier. Open Computers to see them.' : 'Nothing yet. Follow the steps above.'));
   }
-
-  // services: one row per real service, with its live counters
-  const hrefFor = (id) => ({ smb: '#/smb', nfs: '#/nfs', iscsi: '#/iscsi', agent: '#/computers' }[id] || '#/status');
-  $('services').replaceChildren(...serviceList().map((s) => {
-    const id = s.id;
-    return h('a', { class: 'svc ' + svcDotTone(s), href: hrefFor(id) },
-      h('div', { class: 't' }, h('span', { class: 'dot' }), s.name,
-        h('span', { class: 'faint tiny ml-auto' }, svcStateText(s))),
-      h('div', { class: 'd' }, svcBrief(s)));
-  }));
-
-  // next boot
-  const im = bootTargetByID(status.nextBoot);
-  $('nextBootBox').replaceChildren(im
-    ? h('div', { class: 'flow' }, h('p', {}, 'The next computer that network boots will start ', h('b', {}, im.name), '.'),
-      h('div', {}, h('button', { class: 'btn ghost sm', type: 'button', onclick: clearNextBoot }, 'Cancel')))
-    : h('p', { class: 'sub' }, 'Nothing chosen. New computers see the boot menu. To skip the menu once, use ', h('b', {}, 'Boot next'), ' on an image, or set a specific computer in Computers.'));
 
   // feed
   const feed = buildFeed().slice(0, 7);
   $('recentFeed').replaceChildren(...(feed.length ? feed.map(evNode) : [h('p', { class: 'sub' }, 'Events appear here as they happen.')]));
+}
+
+// The strip across the top of every page: the server and each service as a lamp.
+function renderLamps() {
+  const bar = $('lampbar');
+  if (!bar) return;
+  const hrefFor = (id) => ({ smb: '#/smb', nfs: '#/nfs', iscsi: '#/iscsi', dhcp: '#/dhcp', http: '#/http', agent: '#/computers' }[id] || '#/status');
+  const lamp = (s) => h('a', { class: 'lamp ' + (s.state === 'on' ? 'on' : s.state === 'error' ? 'bad' : s.state === 'idle' ? 'idle' : 'off'), href: hrefFor(s.id),
+    title: s.name + ': ' + svcStateText(s) + (s.summary ? '. ' + s.summary : '') }, h('span', { class: 'led' }), s.name);
+  const ips = (status.ips || []).join(', ');
+  const nb = bootTargetByID(status.nextBoot);
+  bar.replaceChildren(
+    h('div', { class: 'lampstate ' + (status.running ? 'on' : 'off') },
+      h('b', {}, status.running ? 'Server on' : 'Server off'),
+      h('span', { class: 'sub' + (status.running ? ' mono' : '') }, status.running ? (ips || 'no network found') : '')),
+    h('div', { class: 'lamps' }, ...serviceList().filter((s) => s.state !== 'disabled' || ['smb', 'nfs', 'iscsi'].includes(s.id)).map(lamp)),
+    ...(nb ? [h('div', { class: 'lampnext', title: 'The next computer that network boots starts this image' }, 'Next boot: ', h('b', {}, nb.name))] : []));
 }
 
 // ---------- computers ----------
@@ -584,7 +618,8 @@ function clientDetail(c) {
       h('span', { class: 'tm' }, clock(s.at), d ? h('span', { class: 'du' }, d) : null));
   }).reverse());
 
-  const asg = c.assigned ? bootTargetByID(c.assigned) : null, nb = c.nextBoot ? bootTargetByID(c.nextBoot) : null;
+  const capNext = c.nextBoot && c.nextBoot.startsWith('capture:') ? imageByID(c.nextBoot.slice(8)) : null;
+  const asg = c.assigned ? bootTargetByID(c.assigned) : null, nb = capNext ? { name: 'capture mode, using ' + capNext.name } : c.nextBoot ? bootTargetByID(c.nextBoot) : null;
 
   return h('div', { class: 'stack' },
     h('a', { class: 'btn ghost sm backlink', href: '#/computers' }, ico('back', 'sm'), 'All computers'),
@@ -678,16 +713,36 @@ function imageSourceKind(im) {
   const kind = transport(im).kind;
   return kind === 'smb-off' ? 'smb' : kind;
 }
+const imgF = { type: '', sort: 'menu' };
+const openImages = new Set(); // image cards whose settings are open
+const imageArch = (im) => im.arch === 'x86' || im.arch === 'amd64' || im.arch === 'arm64' ? im.arch : '';
+const imageUsing = (im) => clients.filter((c) => c.image === im.name && clientState(c) !== 'idle').length;
+const imageAuto = (im) => !!((im.unattend && im.unattend.on) || (im.linuxAuto && im.linuxAuto.on));
+const imageNeedsAttention = (im) => im.mode === 'none' || im.mode === 'sanboot' || ['smb-off', 'none'].includes(transport(im).kind)
+  || !!(status.secureBoot && im.sbOk === false);
+function imgFilterValues() {
+  return { q: ($('imgSearch').value || '').trim().toLowerCase(), type: imgF.type, arch: $('imgArch').value, source: $('imgSource').value, state: $('imgState').value };
+}
+function imgMatches(im, f, skipType) {
+  if (!skipType && f.type) {
+    const k = imageKind(im);
+    if (f.type === 'windows' ? (k !== 'windows' && k !== 'xp') : k !== f.type) return false;
+  }
+  if (f.arch && imageArch(im) !== f.arch) return false;
+  if (f.source && imageSourceKind(im) !== f.source) return false;
+  if (f.state === 'use' && !imageUsing(im)) return false;
+  if (f.state === 'auto' && !imageAuto(im)) return false;
+  if (f.state === 'attention' && !imageNeedsAttention(im)) return false;
+  if (!f.q) return true;
+  const text = [im.name, im.distro, KIND[im.mode], im.arch, im.note, im.share, transport(im).label, im.id].filter(Boolean).join(' ').toLowerCase();
+  return text.includes(f.q);
+}
 function filteredImages() {
-  const q = ($('imgSearch').value || '').trim().toLowerCase();
-  const type = $('imgType').value, source = $('imgSource').value;
-  return images.filter((im) => {
-    if (type && imageKind(im) !== type) return false;
-    if (source && imageSourceKind(im) !== source) return false;
-    if (!q) return true;
-    const text = [im.name, im.distro, KIND[im.mode], im.arch, im.note, im.share, transport(im).label, im.id].filter(Boolean).join(' ').toLowerCase();
-    return text.includes(q);
-  });
+  const f = imgFilterValues();
+  const list = images.filter((im) => imgMatches(im, f));
+  if (imgF.sort === 'name') list.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+  else if (imgF.sort === 'size') list.sort((a, b) => (b.size || 0) - (a.size || 0));
+  return list;
 }
 function dropAfter(e, el) {
   const r = el.getBoundingClientRect();
@@ -748,11 +803,14 @@ function linuxAutoMethod(im) {
   return 'cloud-init';
 }
 
-function imageCard(im, pos, count) {
+function imageCard(im, pos, count, canOrder = true) {
   const win = im.mode === 'wimboot', xp = im.mode === 'winnt32', lin = im.mode === 'linux', setup = win || xp, u = im.unattend || null, la = im.linuxAuto || null, tr = transport(im);
-  const using = clients.filter((c) => c.image === im.name && clientState(c) !== 'idle').length;
-  const modeBadge = im.mode === 'linux' ? ['ok', 'Ready'] : win ? ['ok', 'Windows Setup'] : xp ? ['ok', 'Setup through WinPE'] : im.mode === 'memdisk' ? ['warn', 'Loads into RAM'] : im.mode === 'sanboot' ? ['warn', 'Experimental'] : ['bad', 'Not supported'];
-  const trTone = { smb: 'info', nfs: 'info', ram: 'warn', direct: 'warn', 'smb-off': 'bad', none: 'bad' }[tr.kind];
+  const using = imageUsing(im);
+  const isOpen = openImages.has(im.id);
+  const modeBadge = im.mode === 'linux' ? null : win ? null : xp ? null : im.mode === 'memdisk' ? ['warn', 'Loads into RAM'] : im.mode === 'sanboot' ? ['warn', 'Experimental'] : ['bad', 'Not supported'];
+  // With the server off, a missing share is not a fault yet, so it is not red.
+  const trTone = { smb: 'info', nfs: 'info', ram: 'warn', direct: 'warn', 'smb-off': status.running ? 'bad' : '', none: 'bad' }[tr.kind];
+  const bitsText = im.arch === 'x86' ? '32-bit' : im.arch === 'amd64' ? '64-bit' : im.arch === 'arm64' ? 'ARM64' : null;
   const handle = h('span', {
     class: 'iconbtn imghandle', draggable: 'true', title: 'Drag to reorder in the boot menu', 'aria-hidden': 'true',
     ondragstart: (e) => {
@@ -770,8 +828,37 @@ function imageCard(im, pos, count) {
       document.querySelectorAll('.img.dragging, .img.drop-before, .img.drop-after').forEach((el) => el.classList.remove('dragging', 'drop-before', 'drop-after'));
     },
   }, ico('menu'));
+  const autoOn = win ? !!(u && u.on) : lin ? !!(la && la.on) : false;
+  const autoText = win && u && u.on
+    ? [u.version === '7' ? 'Windows 7' : 'Windows 10/11', u.computer, u.user && 'user ' + u.user, u.wipe && 'wipes disk 0'].filter(Boolean).join(', ')
+    : lin && la && la.on ? [LINUX_METHOD_LABEL[linuxAutoMethod(im)] || linuxAutoMethod(im), la.hostname, la.user && 'user ' + la.user, la.shutdown === 'poweroff' && 'powers off'].filter(Boolean).join(', ') : '';
+  const check = (label, title, checked, onchange) => h('label', { class: 'check', title },
+    h('input', { type: 'checkbox', checked, onchange }), label);
+  const patchBox = (body, onText, offText) => async (e) => {
+    try { await patch('/api/images/' + im.id, body(e.target.checked)); if (onText) toast(e.target.checked ? onText : offText); } catch (err) { toast(err.message, true); }
+    refresh();
+  };
+  const setRow = (label, ...kids) => [h('div', { class: 'setitem' + (label === 'Reads files from' ? ' full' : '') }, h('dt', {}, label), h('dd', {}, ...kids))];
+  const settings = [];
+  if (im.mode !== 'none') {
+    settings.push(...setRow('Reads files from',
+      h('span', { class: 'pill ' + (trTone || '') }, tr.label), h('span', { class: 'sub' }, tr.detail),
+      setup ? h('button', { class: 'link', type: 'button', onclick: () => editShare(im) }, im.share ? 'Change share' : 'Use another share') : null));
+  }
+  if (setup) settings.push(...setRow('Windows PE', pePicker(im, true) || h('span', { class: 'sub' }, 'This image\u2019s own')));
+  if (win || lin) {
+    settings.push(...setRow('Automatic install',
+      h('button', { class: 'btn sm ' + (autoOn ? 'on' : 'ghost'), type: 'button', onclick: () => openInstall(im) }, autoOn ? 'On, change' : 'Set up'),
+      autoText ? h('span', { class: 'sub' }, autoText) : null));
+  }
+  const opts = [];
+  if (setup) opts.push(check('Use drivers', xp ? 'Add the driver folders chosen on the Drivers page to the Windows PE that runs winnt32. They are loaded into Windows PE only, not into the Windows 2000/XP/2003 installation itself.' : 'Add the driver folders chosen on the Drivers page to Windows PE and to the installed Windows.', !!im.drivers, patchBox((c) => ({ drivers: c }), 'Drivers will be used', 'Drivers turned off')));
+  if (xp && ((im.arch || 'x86') === 'x86' || im.arch === 'amd64')) opts.push(check('Load the ISO\u2019s own drivers', 'Before Windows PE starts the network, unpack the network and storage drivers included on this Windows 2000/XP/2003 ISO into Windows PE and try them with drvload. The server packs them into a small cabinet that starts with Windows PE, so it works even when Windows PE has no working network driver. They stay in Windows PE only and are not installed into Windows. On 64-bit media, Windows PE loads only signed 64-bit drivers. Experimental.', !!im.xpDrivers, patchBox((c) => ({ xpDrivers: c }), 'ISO drivers will be tried in Windows PE', 'ISO drivers turned off')));
+  if (im.hookOk) opts.push(check('Copy ISO into RAM', 'Download the whole ISO into RAM first, instead of reading it over the network share.', !!im.hook && !im.useNfs, patchBox((c) => ({ hook: c }))));
+  if (im.kernel === 'casper/vmlinuz' && im.nfsArgs) opts.push(check('Use NFS instead of SMB', 'Read the live system from Bootbeam\u2019s NFS export instead of SMB.', !!im.useNfs, patchBox((c) => ({ useNfs: c }))));
+  if (opts.length) settings.push(...setRow('Options', ...opts));
   const card = h('article', {
-    class: 'img' + (status.secureBoot && im.sbOk === false ? ' sbno' : ''), 'data-image': im.id,
+    class: 'img' + (isOpen ? ' open' : '') + (status.secureBoot && im.sbOk === false ? ' sbno' : ''), 'data-image': im.id,
     ondragover: (e) => {
       if (!dragImageId || dragImageId === im.id) return;
       e.preventDefault(); e.stopPropagation();
@@ -792,74 +879,76 @@ function imageCard(im, pos, count) {
       reorderVisibleImages(source, im.id, after);
     },
   },
-    h('div', { class: 'top' },
-      h('div', { class: 'itile ' + (setup ? 'win' : im.mode === 'linux' ? 'lin' : '') }, ico(setup ? 'win' : im.mode === 'linux' ? 'penguin' : 'disc')),
-      h('div', { class: 'grow' },
-        h('div', { class: 'nm' }, im.name),
-        h('div', { class: 'meta' }, [KIND[im.mode] || 'Unknown', fmtSize(im.size), im.distro, im.arch === 'x86' ? '32-bit' : im.arch === 'amd64' ? '64-bit' : im.arch === 'arm64' ? 'ARM64' : null, im.linked ? 'stays in its folder' : null].filter(Boolean).join(' · ')),
-        im.note ? h('div', { class: 'meta' }, im.note) : null),
-      h('div', { class: 'imgside' },
-        h('div', { class: 'chips' },
-          using ? h('span', { class: 'pill accent' }, h('span', { class: 'dot pulse' }), using + ' in use') : null,
-          status.secureBoot && im.sbOk === false ? h('span', { class: 'pill bad', title: im.sbWhy || '' }, 'Not with Secure Boot') : null,
-          h('span', { class: 'pill ' + modeBadge[0] }, modeBadge[1])),
-        h('div', { class: 'ordertools' },
-          handle,
-          h('button', { class: 'iconbtn imgmove up', type: 'button', title: 'Move earlier in the boot menu', 'aria-label': 'Move ' + im.name + ' earlier', disabled: pos <= 0, onclick: () => moveImage(im.id, -1) }, ico('chev')),
-          h('button', { class: 'iconbtn imgmove', type: 'button', title: 'Move later in the boot menu', 'aria-label': 'Move ' + im.name + ' later', disabled: pos >= count - 1, onclick: () => moveImage(im.id, 1) }, ico('chev'))))),
-    im.mode !== 'none' ? h('div', { class: 'route' },
-      h('span', { class: 'lbl' }, 'Reads files from'),
-      h('span', { class: 'pill ' + (trTone || '') }, tr.label),
-      h('span', { class: 'sub mono' }, tr.detail),
-      setup ? h('button', { class: 'link ml-auto', type: 'button', onclick: () => editShare(im) }, im.share ? 'Change share' : 'Use another share') : null,
-      xp ? pePicker(im) : null) : null,
-    win && u && u.on ? h('div', { class: 'sub' }, 'Automatic install: ' + [u.version === '7' ? 'Windows 7' : 'Windows 10/11', u.computer, u.user && 'user ' + u.user, u.wipe && 'wipes disk 0'].filter(Boolean).join(' · ')) : null,
-    lin && la && la.on ? h('div', { class: 'sub' }, 'Automatic install: ' + [LINUX_METHOD_LABEL[linuxAutoMethod(im)] || linuxAutoMethod(im), la.hostname, la.user && 'user ' + la.user, la.shutdown === 'poweroff' && 'powers off'].filter(Boolean).join(' · ')) : null,
-    h('div', { class: 'imgfoot' },
-      h('button', { class: 'btn sm', type: 'button', onclick: () => setNextBoot(im), title: 'Start this on the next computer that boots from the network' }, ico('play', 'sm'), 'Boot next'),
-      win ? h('button', { class: 'btn sm ' + (u && u.on ? 'on' : 'ghost'), type: 'button', onclick: () => openInstall(im) }, u && u.on ? 'Automatic install: on' : 'Automatic install') : null,
-      lin ? h('button', { class: 'btn sm ' + (la && la.on ? 'on' : 'ghost'), type: 'button', onclick: () => openInstall(im) }, la && la.on ? 'Automatic install: on' : 'Automatic install') : null,
-      win ? h('label', { class: 'check sm', title: 'Add the driver folders chosen on the Drivers page to Windows PE and to the installed Windows.' },
-        h('input', { type: 'checkbox', checked: !!im.drivers, onchange: async (e) => {
-          try { await patch('/api/images/' + im.id, { drivers: e.target.checked }); toast(e.target.checked ? 'Drivers will be used' : 'Drivers turned off'); } catch (err) { toast(err.message, true); }
-          refresh();
-        } }), 'Use drivers') : null,
-      im.hookOk ? h('label', { class: 'check sm', title: 'Download the whole ISO into RAM first, instead of reading it over the network share.' },
-        h('input', { type: 'checkbox', checked: !!im.hook && !im.useNfs, onchange: async (e) => {
-          try { await patch('/api/images/' + im.id, { hook: e.target.checked }); } catch (err) { toast(err.message, true); }
-          refresh();
-        } }), 'Copy ISO into RAM') : null,
-      im.kernel === 'casper/vmlinuz' && im.nfsArgs ? h('label', { class: 'check sm', title: 'Read the live system from Bootbeam’s NFS export instead of SMB.' },
-        h('input', { type: 'checkbox', checked: !!im.useNfs, onchange: async (e) => {
-          try { await patch('/api/images/' + im.id, { useNfs: e.target.checked }); } catch (err) { toast(err.message, true); }
-          refresh();
-        } }), 'Use NFS instead of SMB') : null,
-      h('button', { class: 'iconbtn spacer', type: 'button', title: 'Remove', 'aria-label': 'Remove ' + im.name, onclick: () => removeImage(im) }, ico('trash'))));
+    h('div', { class: 'imgrow' },
+      canOrder ? h('div', { class: 'ordertools' }, handle,
+        h('button', { class: 'iconbtn imgmove up', type: 'button', title: 'Move earlier in the boot menu', 'aria-label': 'Move ' + im.name + ' earlier', disabled: pos <= 0, onclick: () => moveImage(im.id, -1) }, ico('chev')),
+        h('button', { class: 'iconbtn imgmove', type: 'button', title: 'Move later in the boot menu', 'aria-label': 'Move ' + im.name + ' later', disabled: pos >= count - 1, onclick: () => moveImage(im.id, 1) }, ico('chev'))) : h('div', { class: 'ordertools' }),
+      h('div', { class: 'grow cname' },
+        h('div', { class: 'itile ' + (setup ? 'win' : im.mode === 'linux' ? 'lin' : '') }, ico(setup ? 'win' : im.mode === 'linux' ? 'penguin' : 'disc')),
+        h('div', { class: 'nm' }, im.name)),
+      h('div', { class: 'cell', 'data-label': 'Kind' }, KIND[im.mode] || 'Unknown'),
+      h('div', { class: 'cell', 'data-label': 'Bits' }, bitsText || '\u2013'),
+      h('div', { class: 'cell num', 'data-label': 'Size' }, fmtSize(im.size)),
+      h('div', { class: 'cell', 'data-label': 'Reads from' }, im.mode !== 'none' ? h('span', { class: 'pill ' + (trTone || ''), title: tr.detail }, tr.label) : '\u2013'),
+      h('div', { class: 'chips' },
+        using ? h('span', { class: 'pill accent' }, h('span', { class: 'dot pulse' }), using + ' in use') : null,
+        modeBadge ? h('span', { class: 'pill ' + modeBadge[0] }, modeBadge[1]) : null,
+        im.folder ? h('span', { class: 'pill', title: 'An unpacked folder on this computer, not an ISO file' }, 'Folder') : null,
+        status.secureBoot && im.sbOk === false ? h('span', { class: 'pill bad', title: im.sbWhy || '' }, 'Not with Secure Boot') : null,
+        autoOn ? h('span', { class: 'pill ok' }, 'Automatic install') : null),
+      h('div', { class: 'imgact' },
+        h('button', { class: 'btn ghost sm boot', type: 'button', onclick: () => setNextBoot(im), title: 'Start this on the next computer that boots from the network' }, ico('play', 'sm'), 'Boot next'),
+        h('button', { class: 'btn ghost sm', type: 'button', 'aria-expanded': String(isOpen), 'aria-controls': 'imgset-' + im.id,
+          onclick: () => { if (openImages.has(im.id)) openImages.delete(im.id); else openImages.add(im.id); card.classList.toggle('open'); const o = openImages.has(im.id); card.querySelector('.imgset').hidden = !o; card.querySelector('[aria-expanded]').setAttribute('aria-expanded', String(o)); } },
+          'Settings', ico('chev', 'sm')))),
+    h('div', { class: 'imgset', id: 'imgset-' + im.id, hidden: !isOpen },
+      settings.length ? h('dl', { class: 'setgrid' }, ...settings) : null,
+      h('div', { class: 'setfoot' },
+        im.note ? h('p', { class: 'sub imgnote' }, im.note) : h('span'),
+        h('button', { class: 'btn ghost sm danger-text', type: 'button', onclick: () => removeImage(im) }, ico('trash', 'sm'), 'Remove image'))));
   return card;
 }
 
 // Windows 2000/XP/2003 media have no Windows PE of their own: Setup is started
 // by the Windows PE of another installer image. Let the operator pick which.
-function pePicker(im) {
+// Windows Vista and later media use their own Windows PE.
+function pePicker(im, bare) {
+  if (im.mode !== 'winnt32') return null;
   const want = im.arch || 'x86';
-  const opts = images.filter((x) => x.mode === 'wimboot' && x.arch === want && (x.wim || []).length);
+  const bits = want === 'x86' ? '32-bit' : '64-bit';
+  const opts = images.filter((x) => x.mode === 'wimboot' && x.arch === want && (x.wim || []).length && x.id !== im.id);
   if (!opts.length) {
     return h('span', { class: 'sub ml-auto' },
-      'Add a ' + (want === 'x86' ? '32-bit' : '64-bit') + ' Windows installer image to provide Windows PE.');
+      'No ' + bits + ' Windows PE yet: add a ' + bits + ' Windows 7 installer image (Windows Vista/7/8/8.1 also work) to provide Windows PE.');
   }
+  // Put the recommended PE first; keep the rest in their menu order.
+  const ordered = opts.slice().sort((a, b) => Number(b.id === im.peRec) - Number(a.id === im.peRec));
+  const optNodes = ordered.map((x) => h('option', { value: x.id }, x.name + (x.id === im.peRec ? ' (recommended)' : '')));
+  const missing = !!im.peImage && !opts.some((x) => x.id === im.peImage);
+  if (missing) optNodes.unshift(h('option', { value: im.peImage, disabled: true }, 'Missing Windows PE (pick another)'));
   const sel = h('select', {
-    title: 'Which Windows PE starts winnt32.exe for this media.',
+    title: 'Which Windows PE starts winnt32.exe for this media. Windows 7 PE works best for old hardware' + (want === 'x86' ? '; the 32-bit version can load many old 32-bit drivers.' : '.'),
     onchange: async (e) => {
       try { await patch('/api/images/' + im.id, { peImage: e.target.value }); toast('Windows PE changed'); } catch (err) { toast(err.message, true); }
       refresh();
     },
-  }, opts.map((x) => h('option', { value: x.id }, x.name)));
-  sel.value = im.pe || opts[0].id;
-  return h('label', { class: 'sub ml-auto' }, 'Windows PE from: ', sel);
+  }, optNodes);
+  sel.value = im.pe || im.peImage || im.peRec || ordered[0].id;
+  const chosen = opts.find((x) => x.id === sel.value);
+  const win7 = opts.find((x) => /windows 7/i.test(x.name || ''));
+  let hint = '';
+  if (missing || im.peErr) hint = im.peErr || 'The saved Windows PE is no longer installed. Pick another one.';
+  else if (chosen && /windows 10|windows 11/i.test(chosen.name || '')) hint = 'Windows 10/11 PE cannot run winnt32. Use a Windows 7 PE.';
+  else if (!win7) hint = 'Add a ' + bits + ' Windows 7 installer image for the best results on old hardware and with older drivers.';
+  else if (chosen && chosen.id !== win7.id) hint = 'Windows 7 PE is recommended for old hardware and older drivers.';
+  return [
+    h('label', { class: 'sub' + (bare ? '' : ' ml-auto') }, bare ? '' : 'Windows PE from: ', sel),
+    hint ? h('div', { class: 'sub', style: 'flex-basis:100%' }, hint) : null,
+  ];
 }
 
 async function removeImage(im) {
-  if (!await ask('Remove ' + im.name + '?', im.linked ? 'The ISO file stays where it is; Bootbeam just forgets it.' : 'The copy stored by Bootbeam will be deleted.', 'Remove', true)) return;
+  if (!await ask('Remove ' + im.name + '?', im.folder ? 'The folder stays where it is; Bootbeam just forgets it.' : im.linked ? 'The ISO file stays where it is; Bootbeam just forgets it.' : 'The copy stored by Bootbeam will be deleted.', 'Remove', true)) return;
   try { await api('/api/images/' + im.id, { method: 'DELETE' }); toast('Removed'); } catch (e) { toast(e.message, true); }
   refresh();
 }
@@ -867,29 +956,40 @@ async function removeImage(im) {
 function renderImages() {
   // Replacing the cards mid-drag would cancel the browser drag.
   if (dragImageId) return;
-  const q = ($('imgSearch').value || '').trim();
-  const filtering = !!(q || $('imgType').value || $('imgSource').value);
+  const f = imgFilterValues();
+  const filtering = !!(f.q || f.type || f.arch || f.source || f.state);
   const shown = filteredImages();
   $('imgClearFilters').hidden = !filtering;
   $('imgCount').textContent = images.length
     ? (filtering ? shown.length + ' of ' + images.length + ' images' : images.length + (images.length === 1 ? ' image' : ' images'))
     : '';
-  $('imgOrderHint').hidden = shown.length < 2;
+  const canOrder = imgF.sort === 'menu';
+  $('imgOrderHint').hidden = shown.length < 2 || !canOrder;
+  // kind chips, each with the count it would show under the other filters
+  const kinds = [['', 'All'], ['windows', 'Windows'], ['linux', 'Linux'], ['other', 'Other']];
+  $('imgChips').replaceChildren(...kinds.map(([k, label]) => {
+    const n = images.filter((im) => imgMatches(im, Object.assign({}, f, { type: k }))).length;
+    return h('button', { class: 'segbtn' + (imgF.type === k ? ' on' : ''), type: 'button', 'aria-pressed': String(imgF.type === k),
+      onclick: () => { imgF.type = k; renderImages(); } }, label, h('span', { class: 'n' }, String(n)));
+  }));
   const rows = uploads.map((u) => h('div', { class: 'upl' }, h('div', { class: 'nm' }, u.name),
     h('div', { class: 'meter busy' }, h('i', { style: 'width:' + u.pct + '%' })), h('div', { class: 'sub' }, u.text)));
-  shown.forEach((im, pos) => rows.push(imageCard(im, pos, shown.length)));
+  shown.forEach((im, pos) => rows.push(imageCard(im, pos, shown.length, canOrder)));
   if (!images.length && !uploads.length) rows.push(emptyBox('disc', 'No images yet', 'Drop an ISO above to get started.'));
   else if (!shown.length && !uploads.length) rows.push(emptyBox('search', 'No images match these filters', 'Change the search or filters to see the other images.'));
-  $('images').replaceChildren(...rows);
+  const list = $('images');
+  list.classList.toggle('imglist', shown.length > 0);
+  if (shown.length) rows.unshift(h('div', { class: 'imghead imgrow', 'aria-hidden': 'true' }, h('div'), h('div', {}, 'Name'), h('div', {}, 'Kind'), h('div', {}, 'Bits'), h('div', { class: 'num' }, 'Size'), h('div', {}, 'Reads from'), h('div', {}, 'Status'), h('div')));
+  list.replaceChildren(...rows);
 }
 
 $('imgSearch').addEventListener('input', renderImages);
-$('imgType').addEventListener('change', renderImages);
-$('imgSource').addEventListener('change', renderImages);
+['imgArch', 'imgSource', 'imgState'].forEach((id) => $(id).addEventListener('change', renderImages));
+$('imgSort').addEventListener('change', () => { imgF.sort = $('imgSort').value; renderImages(); });
 $('imgClearFilters').addEventListener('click', () => {
   $('imgSearch').value = '';
-  $('imgType').value = '';
-  $('imgSource').value = '';
+  imgF.type = '';
+  ['imgArch', 'imgSource', 'imgState'].forEach((id) => { $(id).value = ''; });
   renderImages();
 });
 
@@ -1000,6 +1100,67 @@ function renderNFS() {
   const users = clients.filter((c) => clientState(c) !== 'idle' && names.has(c.image));
   $('nfsUserCount').textContent = users.length;
   $('nfsUsers').replaceChildren(usersTable(users, 'No computer is reading over NFS right now.'));
+}
+
+function renderHTTP() {
+  const s = serviceByID('http') || { stats: {} };
+  const st = httpState();
+  const addrs = httpListenAddrs();
+  const port = String(status.httpPort || ':8080').replace(/^:/, '');
+  $('httpHero').replaceChildren(...heroCard(st, 'net', h('code', { class: 'code' }, addrs.join('   ·   '))));
+
+  const stats = s.stats || {};
+  const kv = [
+    ['Requests', Number(stats.requests || 0).toLocaleString()],
+    ['Data sent', fmtSize(Number(stats.bytes) || 0)],
+    ['In flight now', String(stats.active || 0)],
+    ['Errors', String(stats.errors || 0)],
+    ['Last client', stats.client || '–'],
+    ['Last request', realTime(stats.last) ? ago(stats.last) : 'Not used yet'],
+    ['Last file', stats.file || '–'],
+    ['Last error', stats.lastError || '–'],
+  ];
+  $('httpStats').replaceChildren(h('dl', { class: 'kv' }, kv.map(([k, v]) => h('div', {}, h('dt', {}, k), h('dd', {}, v)))));
+  const pill = $('httpPill');
+  const active = Number(stats.active) || 0;
+  pill.className = 'pill ' + (active ? 'ok' : '');
+  pill.replaceChildren(...(active ? [h('span', { class: 'dot' })] : []), active ? active + ' in flight' : (Number(stats.requests) ? 'Idle' : 'No traffic yet'));
+
+  const addrParts = addrs.map((a) => h('code', { class: 'code' }, a));
+  const ips = status.ips || [];
+  if (ips.length && status.running) {
+    addrParts.push(h('p', { class: 'sub' }, 'Boot files for PXE clients:'));
+    addrParts.push(...ips.map((ip) => h('code', { class: 'code' }, 'http://' + ip + ':' + port + '/boot.ipxe')));
+  } else {
+    addrParts.push(h('p', { class: 'hint' }, status.running ? 'Select a network connection in Settings so PXE clients can reach the HTTP server.' : 'Turn the network boot server on to serve boot files to other computers.'));
+  }
+  addrParts.push(h('p', { class: 'hint' }, 'This dashboard: ', h('span', { class: 'mono' }, location.origin)));
+  $('httpAddr').replaceChildren(...addrParts);
+
+  const nbd = images.filter((im) => im.debLoop);
+  $('httpNbdCount').textContent = nbd.length;
+  const host = serverIP();
+  $('httpNbd').replaceChildren(nbd.length
+    ? table('1.3fr 1.5fr .8fr .8fr', ['Image', 'ISO URL', 'Size', 'In use'], nbd.map((im) => {
+      const using = imageUsing(im);
+      return [
+        h('div', {}, h('b', {}, im.name), h('div', { class: 'sub' }, [im.arch === 'amd64' ? '64-bit' : im.arch === 'x86' ? '32-bit' : im.arch, im.folder ? 'Folder' : null].filter(Boolean).join(' · '))),
+        h('span', { class: 'mono small' }, 'http://' + host + ':' + port + '/iso/' + im.id + '.iso'),
+        fmtSize(im.size),
+        using ? using + ' active' : '–',
+      ];
+    }))
+    : h('p', { class: 'sub' }, 'No Debian or Kali installer image is using a network disk right now. Add one on Images; Bootbeam attaches it as /dev/nbd0 automatically.'));
+
+  const overHTTP = images.map((im) => ({ im, tr: transport(im) })).filter((x) => x.im.mode !== 'none' && (x.tr.kind === 'direct' || x.tr.kind === 'ram'));
+  $('httpImgCount').textContent = overHTTP.length;
+  $('httpImages').replaceChildren(overHTTP.length
+    ? table('1.2fr 1fr 1.5fr', ['Image', 'Reads over HTTP', 'Details'], overHTTP.map(({ im, tr }) => [
+      h('b', {}, im.name),
+      h('span', { class: 'pill ' + (tr.kind === 'direct' ? 'info' : 'warn') }, tr.label),
+      h('span', { class: 'sub' }, tr.detail),
+    ]))
+    : h('p', { class: 'sub' }, 'No image is set to read over HTTP right now.'));
 }
 
 function renderISCSI() {
@@ -1290,7 +1451,12 @@ $('dhcpForm').addEventListener('submit', async (e) => {
     return;
   }
   await reloadDHCP({ settings: v }, 'DHCP settings saved');
+  $('dhcpDialog').close();
 });
+$('dhcpEdit').addEventListener('click', () => $('dhcpDialog').showModal());
+$('dhcpCancel').addEventListener('click', () => $('dhcpDialog').close());
+$('diskNew').addEventListener('click', () => $('diskDialog').showModal());
+$('diskCancel').addEventListener('click', () => $('diskDialog').close());
 $('dhcpReset').addEventListener('click', () => reloadDHCP({ settings: {} }, 'DHCP settings reset to automatic'));
 
 // ---------- next boot / boot dialog ----------
@@ -1312,6 +1478,7 @@ $('iscsiDiskForm').addEventListener('submit', async (e) => {
     toast(path ? 'Disk image added' : 'Virtual disk created (' + diskFormatName(format) + ')');
     $('iscsiDiskForm').reset();
     $('iscsiDiskSize').value = '32';
+    $('diskDialog').close();
   } catch (err) { toast(err.message, true); }
   refresh();
 });
@@ -1319,6 +1486,7 @@ $('iscsiDiskForm').addEventListener('submit', async (e) => {
 let bootClient = null;
 function updateBootInstall() {
   const im = imageByID($('bootImage').value);
+  $('bootRemember').disabled = $('bootImage').value.startsWith('capture:');
   $('bootInstallRow').hidden = !(im && (im.mode === 'wimboot' || im.mode === 'linux'));
 }
 function openBoot(c) {
@@ -1327,6 +1495,8 @@ function openBoot(c) {
   const rows = [h('option', { value: '' }, 'Normal boot menu')];
   const availableImages = images.filter((im) => ['linux', 'sanboot', 'memdisk', 'wimboot', 'winnt32'].includes(im.mode));
   if (availableImages.length) rows.push(h('optgroup', { label: 'Images' }, availableImages.map((im) => h('option', { value: im.id }, im.name))));
+  const capImages = images.filter((im) => im.mode === 'wimboot' && !im.folder);
+  if (isMAC(c.mac) && capImages.length) rows.push(h('optgroup', { label: 'Capture this computer\'s disk (next boot only)' }, capImages.map((im) => h('option', { value: 'capture:' + im.id }, 'Capture using ' + im.name))));
   const availableDisks = status.disks || [];
   if (availableDisks.length) rows.push(h('optgroup', { label: 'iSCSI disks' }, availableDisks.map((disk) => h('option', { value: disk.id }, disk.name + ' (iSCSI)'))));
   $('bootImage').replaceChildren(...rows);
@@ -1352,10 +1522,10 @@ $('bootForget').addEventListener('click', async () => {
 $('bootForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   if (!bootClient) return;
-  const image = $('bootImage').value, remember = $('bootRemember').checked;
+  const image = $('bootImage').value, capture = image.startsWith('capture:'), remember = $('bootRemember').checked && !capture;
   try {
     await post('/api/boot', { mac: bootClient.mac || '', image, remember });
-    toast(remember && image ? 'That computer will always start this image' : remember ? 'That computer will show the boot menu again' : image ? 'That computer will start the chosen image next' : 'That computer will show the boot menu');
+    toast(capture ? 'That computer will start in capture mode next. Its disk page appears here once it is running.' : remember && image ? 'That computer will always start this image' : remember ? 'That computer will show the boot menu again' : image ? 'That computer will start the chosen image next' : 'That computer will show the boot menu');
     $('bootDialog').close();
   } catch (err) { toast(err.message, true); }
   refresh();
@@ -1621,6 +1791,34 @@ $('quitBtn').addEventListener('click', async () => {
   }
 });
 
+$('resetConfirm').addEventListener('input', () => {
+  $('resetGo').disabled = $('resetConfirm').value.trim() !== 'RESET';
+});
+$('resetCancel').addEventListener('click', () => $('resetDialog').close());
+$('resetForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if ($('resetConfirm').value.trim() !== 'RESET') return;
+  $('resetGo').disabled = true;
+  $('resetConfirm').disabled = true;
+  try {
+    await post('/api/reset', { confirm: 'RESET' });
+    $('resetDialog').close();
+    showStopped('Bootbeam has been reset', 'All Bootbeam data was erased. Start Bootbeam again for a fresh setup.');
+  } catch (err) {
+    $('resetConfirm').disabled = false;
+    $('resetGo').disabled = $('resetConfirm').value.trim() !== 'RESET';
+    toast(err.message, true);
+  }
+});
+$('resetBtn').addEventListener('click', async () => {
+  if (!await ask('Reset Bootbeam?', 'This stops all network services and permanently erases images, disks, overlays, drivers and saved settings.\n\nLinked ISO files and disk images outside the Bootbeam data folder are kept. Bootbeam stops when it finishes.', 'Continue', true)) return;
+  $('resetConfirm').value = '';
+  $('resetConfirm').disabled = false;
+  $('resetGo').disabled = true;
+  $('resetDialog').showModal();
+  $('resetConfirm').focus();
+});
+
 // ---------- Drivers ----------
 let drv = null;
 async function loadDrivers() {
@@ -1635,7 +1833,7 @@ async function saveDrivers(all, selected) {
 $('drvRescan').addEventListener('click', async () => { await loadDrivers(); toast('Folder scanned'); });
 
 function renderDrivers() {
-  $('drvHelp').textContent = 'Drivers are loaded into Windows PE (so the network card and disks work during Setup) and added to the Windows that Setup installs. Each folder needs at least one .inf file next to its .sys and .cat files. Windows PE only receives about ' + (drv ? Math.round(drv.limits.bytes / 1048576) : 96) + ' MB (' + (drv ? drv.limits.files : 400) + ' files) in total, so choose only what the computers need. Bootbeam reads whether each Windows image is 32-bit or 64-bit and writes the answer file to match, but it sends the same folders to every image, so keep 32-bit and 64-bit drivers in folders with different file names or turn them on only for the matching images.';
+  $('drvHelp').textContent = 'Drivers are loaded into Windows PE (so the network card and disks work during Setup). For Windows Vista and later installers they are also added to the Windows that Setup installs through the answer file. For Windows 2000 / XP / 2003 they only load into the Windows PE that runs winnt32; they are not copied into the XP installation, so slipstream storage drivers into the XP ISO for text-mode Setup. On a Windows 2000/XP/2003 image you can also tick Load the ISO\u2019s own drivers on its card: the server packs the ISO\u2019s network and storage drivers into a small cabinet that starts with Windows PE, and Windows PE unpacks it and tries them with drvload before the network starts (not in the installed Windows). That uses about 30 MB of Windows PE\u2019s RAM during startup and does not need a working network driver in the PE already. On 64-bit XP/2003 media, 64-bit Windows PE still requires signed 64-bit drivers. Each folder needs at least one .inf file next to its .sys and .cat files. Windows PE only receives about ' + (drv ? Math.round(drv.limits.bytes / 1048576) : 96) + ' MB (' + (drv ? drv.limits.files : 48) + ' files) in total, so choose only what the computers need. Bootbeam reads whether each Windows image is 32-bit or 64-bit and writes the answer file to match, but it sends the same folders to every image, so keep 32-bit and 64-bit drivers in folders with different file names or turn them on only for the matching images.';
   if (!drv) { $('drvPick').replaceChildren(h('p', { class: 'sub' }, 'Loading…')); return; }
   const sets = drv.sets || [], chosen = new Set(drv.selected || []);
   $('drvCount').textContent = sets.length;
@@ -1664,7 +1862,7 @@ function renderDrivers() {
   }
   $('drvPick').replaceChildren(...pick);
   const p = drv.plan || { folders: 0, files: 0, bytes: 0, skipped: [] };
-  const using = images.filter((im) => im.drivers).length, wins = images.filter((im) => im.mode === 'wimboot').length;
+  const using = images.filter((im) => im.drivers).length, wins = images.filter((im) => im.mode === 'wimboot' || im.mode === 'winnt32').length;
   const out = [];
   if (sets.length) out.push(h('p', { class: 'sub' },
     n ? 'Will send ' + p.files + ' files from ' + p.folders + ' folder(s) (' + fmtSize(p.bytes) + ') to each Windows image that has Use drivers turned on. ' : 'Nothing selected, so Windows images get no extra drivers. ',
@@ -1701,7 +1899,7 @@ function renderServices() {
       s.stats && s.stats.lastError ? h('div', { class: 'sub cellnote' }, 'Last error: ' + s.stats.lastError) : null),
     h('div', {}, svcLast(s)),
   ]);
-  $('svcTable').replaceChildren(table('1.35fr .8fr 1.2fr 1.1fr 1.3fr',
+  $('svcTable').replaceChildren(table('minmax(0,3fr) minmax(70px,.7fr) minmax(0,1.2fr) minmax(0,1fr) minmax(0,1fr)',
     ['Service', 'State', 'Listening on', 'Traffic', 'Last activity'], rows));
 }
 
@@ -1845,7 +2043,7 @@ matchMedia('(min-width: 861px)').addEventListener('change', (e) => { if (e.match
 // ---------- routing and rendering ----------
 const VIEWS = {
   overview: ['Overview', renderOverview], computers: ['Computers', renderComputers], images: ['Images', renderImages],
-  dhcp: ['DHCP', renderDHCP],
+  dhcp: ['DHCP', renderDHCP], http: ['HTTP', renderHTTP],
   drivers: ['Drivers', renderDrivers], smb: ['SMB', renderSMB], nfs: ['NFS', renderNFS], iscsi: ['iSCSI', renderISCSI], disks: ['Disks', renderDisks],
   status: ['Status', renderServices], activity: ['Activity', renderActivity], settings: ['Settings', renderSettings],
 };
@@ -1865,6 +2063,7 @@ function route() {
 
 function renderAll() {
   renderRail();
+  renderLamps();
   VIEWS[view][1]();
 }
 window.addEventListener('hashchange', route);

@@ -62,6 +62,11 @@ var (
 )
 
 func main() {
+	// Generic Wayland capture and input run in a child copy of this binary
+	// dropped to the desktop user's account.
+	if len(os.Args) > 1 && os.Args[1] == "wayland-helper" {
+		os.Exit(runWaylandChild(os.Args[2:]))
+	}
 	// ArchBang's initrd hook uses the same static binary to mount Bootbeam's
 	// NFS export before archiso starts. Handle that mode before the normal
 	// helper's flags and registration loop.
@@ -104,11 +109,26 @@ func main() {
 		case <-poll.C:
 			pollOnce()
 		case <-stage.C:
-			ensureX()
-			// No X server, or one that cannot show its screen (Xwayland on
-			// GNOME): ask GNOME itself instead.
-			if x == nil || shotErr != "" {
-				ensureGnome()
+			if waylandSession() {
+				// Native Wayland: never use Xwayland's root window as the
+				// desktop picture. Prefer GNOME's own interface, then the
+				// generic Wayland backend.
+				if x != nil {
+					dropX(nil)
+				}
+				if !gnomeReady() && !waylandReady() {
+					ensureGnome()
+					if !gnomeAlive() {
+						ensureWayland()
+					}
+				}
+			} else {
+				ensureX()
+				// No X server, or one that cannot show its screen (Xwayland
+				// on GNOME): ask GNOME itself instead.
+				if x == nil || shotErr != "" {
+					ensureGnome()
+				}
 			}
 			s := stageText()
 			w, h := screenSize()
@@ -195,6 +215,14 @@ func screenSize() (int, int) {
 	if gnomeReady() {
 		return gnomeSize()
 	}
+	if waylandReady() {
+		return waylandSize()
+	}
+	if waylandSession() {
+		// Never report Xwayland's size as the desktop size on a Wayland
+		// session: the dashboard maps clicks onto the native screen.
+		return 0, 0
+	}
 	if x == nil {
 		return 0, 0
 	}
@@ -250,6 +278,15 @@ func stageText() string {
 	if gnomeReady() {
 		return "Linux live system running (GNOME on Wayland)"
 	}
+	if waylandReady() {
+		return "Linux live system running (Wayland)"
+	}
+	if waylandSession() {
+		if waylandErrText() != "" {
+			return "Linux live system (Wayland: the screen cannot be read on this desktop; commands still work)"
+		}
+		return "Linux live system (waiting for the Wayland desktop)"
+	}
 	if x != nil {
 		if shotErr != "" {
 			return "Linux live system (the screen cannot be read on this desktop; input and commands still work)"
@@ -285,7 +322,18 @@ func pollOnce() {
 				log.Printf("send screen: %v", err)
 			}
 		}
-	} else if rep.Shot {
+	} else if rep.Shot && waylandReady() {
+		if jpg, err := waylandFrame(maxShotW, jpegQ); err != nil {
+			if err.Error() != waylandShotErr {
+				waylandShotErr = err.Error()
+				log.Printf("cannot read the Wayland screen: %v", err)
+			}
+		} else if err := postShot(jpg); err != nil {
+			log.Printf("send screen: %v", err)
+		} else if waylandShotErr != "" {
+			waylandShotErr = ""
+		}
+	} else if rep.Shot && !waylandSession() {
 		if c := ensureX(); c != nil && !time.Now().Before(shotRetry) {
 			// Nothing to send when there is no screen yet; the dashboard
 			// keeps the last picture.
@@ -352,12 +400,35 @@ func run(c command) (string, bool) {
 		}
 		return "", true
 	}
-	xc := ensureX()
-	if xc == nil {
-		if xLastErr != "" {
-			return "no usable X11 display: " + xLastErr, false
+	var xc *xconn
+	if waylandSession() {
+		if !waylandReady() {
+			ensureWayland()
 		}
-		return "no usable X11 display", false
+		if waylandReady() {
+			if err := waylandInput(c); err != nil {
+				return err.Error(), false
+			}
+			return "", true
+		}
+		msg := waylandErrText()
+		if msg == "" {
+			return "waiting for the Wayland desktop", false
+		}
+		// The compositor has no generic Wayland support. Xwayland may still
+		// be running; its X11 input reaches X11 apps even though its root
+		// window cannot be used for the picture.
+		if xc = ensureX(); xc == nil {
+			return "Wayland screen control is not available: " + msg, false
+		}
+	} else {
+		xc = ensureX()
+		if xc == nil {
+			if xLastErr != "" {
+				return "no usable X11 display: " + xLastErr, false
+			}
+			return "no usable X11 display", false
+		}
 	}
 	var err error
 	switch c.Type {

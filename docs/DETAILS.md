@@ -64,7 +64,9 @@ Options: `-http :8080`  `-data pxe-data`  `-no-browser`  `-smb :445` (`-smb off`
   before enabling full DHCP.
 - **TFTP** (tftp.go): hands the iPXE loader to the PC's firmware.
 - **HTTP** (httpd.go): everything after that. Generates the iPXE menu, serves
-  the ISO (with Range support) and single files taken out of it.
+  the ISO (with Range support, also used by the Debian installer's NBD network
+  disk) and single files taken out of it. The dashboard has its own **HTTP**
+  page with the live service state, traffic counters and NBD network disks.
 - **ISO reader** (iso.go, udf.go): reads the ISO without mounting it (ISO9660,
   and UDF as a fallback, which Windows media needs), recognises the distro and
   picks kernel, initrd and boot arguments.
@@ -115,6 +117,38 @@ Options: `-http :8080`  `-data pxe-data`  `-no-browser`  `-smb :445` (`-smb off`
 
 ## Supported images
 
+### Debian installer discs
+
+A Debian installer disc (Debian, Kali and similar: `install*/` plus `pool/` and `dists/`) can be started over the network and installs from the ISO with nothing copied into RAM. Debian and Kali installer discs are tested; only amd64 is supported.
+
+The installer expects to find a disc, and its kernel has no NFS client, so NFS cannot be used for this one media type; other Linux images keep using NFS when it is available. Bootbeam adds one initrd layer that:
+
+1. loads the `nbd` module and the driver of the computer's network card from the disc's own kernel packages (every card driver in them is carried; the right one is picked from the hardware's modalias);
+2. gives the card the address iPXE got;
+3. starts a small background service that gives the kernel a network block device, `/dev/nbd0`, and answers its reads with HTTP range requests to Bootbeam's web server (`/iso/<id>.iso`).
+
+The kernel line presets the installer's CD-ROM questions (module `none`, device `/dev/nbd0`). If it still asks, answer exactly that. Network configuration is switched off in the installer (`netcfg/enable=false`) so it does not take down the card the ISO is read through; the hostname questions still appear. Netinst discs work the same way but then need a mirror.
+
+If it stops, the helper prints `Bootbeam:` lines on the installer's console. In the installer shell (Alt+F2), `dmesg | grep Bootbeam` shows them.
+
+### Folders instead of ISOs
+
+**Add by path** also accepts a folder, for example a Windows DVD copied to
+`D:\Win10` or an unpacked Linux live tree. Bootbeam reads the folder the same
+way it reads an ISO, so the HTTP files, the built-in SMB share, the NFS export
+and the Windows Setup code all work on it. The folder is never copied or
+changed, and removing the image only makes Bootbeam forget it. On a computer
+that shares through Windows file sharing the folder is shared directly, with no
+ISO to mount.
+
+A folder cannot be used where the ISO has to be one file: iSCSI targets, memdisk
+and sanboot images, NixOS (its initrd attaches the ISO as a disk), and Linux
+images that only boot by downloading the ISO into RAM. Bootbeam refuses these
+when you add them and says why. Linux images that read their files over NFS or
+SMB work, so keep those services on; the "Copy ISO into RAM" option is not
+offered for a folder. The folder's size is added up once when it is added, and
+file names are matched without regard to case, as install media expects.
+
 Status: **Tested** or **Not supported**.
 
 | Image | How it boots | Status |
@@ -123,7 +157,7 @@ Status: **Tested** or **Not supported**.
 | Debian Live, Kali Live | NFS when available (`netboot=nfs`), otherwise squashfs downloaded into RAM (`fetch=`) | Tested |
 | Fedora / AlmaLinux / RHEL family live | NFS when available (`root=live:nfs://...`), otherwise the ISO is downloaded into RAM | Tested |
 | Fedora / RHEL family installers (including Silverblue and other ostree installers) | `inst.repo=` reads from the ISO; NFS when available (stage2 image not copied into RAM), HTTP fallback otherwise | Tested |
-| Arch Linux | `archiso_http_srv` (image downloaded into RAM) | Tested |
+| Arch Linux, CachyOS (archiso-based Arch live) | `archiso_http_srv` (image downloaded into RAM); CachyOS is recognized without per-image changes | Tested |
 | Manjaro (Miso-based Arch live) | NFS when available without copying the live filesystems into RAM, otherwise downloads them over HTTP into RAM | Tested |
 | ArchBang | Initrd hook mounts NFS when available, otherwise downloads only the root filesystem image into RAM (NIC must be supported by ArchBang's initramfs) | Tested |
 | Alpine Linux | HTTP; runs from RAM (virtio-net only) | Tested |
@@ -131,7 +165,7 @@ Status: **Tested** or **Not supported**.
 | openSUSE Live | NFS; with NFS off, downloads the whole ISO into RAM (needs about 4 GB) | Tested |
 | Windows Vista and later install media, WinPE | `wimboot` starts `boot.wim`: Windows PE / Setup | Tested |
 | Windows 2000 / XP / 2003 Setup | Windows PE from another installer image runs the media's own `winnt32.exe`, which copies the files to the hard disk (nothing in RAM, no SMB1, no RIS server) | Tested |
-| Debian / Kali installer | Shown as not supported yet | Not supported |
+| Debian / Kali installer | Initrd helper attaches the ISO as `/dev/nbd0`; reads come over HTTP Range requests from `/iso/<id>.iso`; amd64 only | Tested |
 | Anything else | iPXE `sanboot` (may fail) | Not supported |
 
 Recognition rules live in `detect()` in iso.go; adding a distro is a few lines.
@@ -171,9 +205,11 @@ server. The **Boot...** dialog links to those settings for the selected image.
 their `setup.exe` only starts from a bootable CD whose no-emulation El Torito
 catalog a network boot cannot provide. They also speak only SMB1, which the
 built-in share does not. Bootbeam therefore boots the **Windows PE of another
-installed Windows installer image** (pick it on the image card; by default a
-32-bit Windows 8/8.1 Windows PE, which is the newest one that can still run
-`winnt32`) and injects an `install.bat` that
+installed Windows installer image** (pick it on the image card; by default the
+best same-bitness Windows PE, preferring **Windows 7** because it still
+translates older NDIS 5.x network drivers and its 32-bit edition can load many
+old unsigned 32-bit drivers; Windows 8/8.1 PE also runs `winnt32`, Windows
+10/11 PE does not) and injects an `install.bat` that
 
 1. connects to the ISO's share and maps it to a drive letter,
 2. prepares the first hard disk with `diskpart` (clean, primary partition,
@@ -181,8 +217,9 @@ installed Windows installer image** (pick it on the image card; by default a
 3. runs the media's own `winnt32.exe` with `/syspart:C: /tempdrive:C:
    /makelocalsource /noreboot`.
 
-`winnt32` copies `$WIN_NT$.~BT` and the whole `i386` tree to the disk and makes
-it bootable, so text-mode Setup runs from the disk: neither the ISO nor the
+`winnt32` copies `$WIN_NT$.~BT` and the whole Setup tree (`I386` or `AMD64`)
+to the disk and makes it bootable, so text-mode Setup runs from the disk:
+neither the ISO nor the
 installed system is read over the network, and nothing is loaded into RAM. This
 is the same flow as installing XP from a USB stick. **The first hard disk is
 erased**, so choose the computer in the dashboard rather than leaving the image
@@ -193,7 +230,37 @@ Text-mode Setup still needs a driver for the disk it installs to. Unmodified XP
 media only know IDE/ATA, so give that computer an **IDE disk** (as a Windows XP
 VM profile does); a SATA/AHCI/SCSI/RAID disk needs an XP ISO with those
 mass-storage drivers slipstreamed (nLite/DPMS). The network card never matters,
-because Setup reads from the disk from the first text-mode boot on.
+because Setup reads from the disk from the first text-mode boot on. Driver
+folders with **Use drivers** on an XP/2003 image are injected into the Windows
+PE that runs `winnt32` (so the PE can reach the share and see disks); they are
+**not** copied into the XP installation: Bootbeam does not generate a
+Windows 2000/XP/2003 answer file or copy these folders into the XP setup tree,
+so they are only loaded into the Windows PE that runs `winnt32`. Put any
+storage drivers XP's text-mode Setup needs into the XP ISO (slipstreamed).
+
+A Windows 2000 / XP / 2003 image also has a **Load the ISO's own drivers**
+option. Bootbeam reads the ISO on the server: it finds the network and storage
+INFs in the media's Setup folder (`I386` for 32-bit media, `AMD64` for Windows
+XP Professional x64 and Server 2003 x64) in `*.in_` and `*.inf` whose class is
+`Net`, `SCSIAdapter` or `HDC`, takes the `.sys` files their `ServiceBinary`
+lines name from `SP*.CAB` (newer names win), `DRIVER.CAB` and loose
+`*.sy_`/`*.sys`, and packs the INFs and SYS files into one small uncompressed
+cabinet (`bootbeam-xpd.cab`, about 14 MB for Windows XP SP3). `wimboot`
+injects that cabinet into Windows PE before Windows PE starts. `install.bat`
+calls `:loadxpd` before `wpeinit`: it uses Windows PE's own `expand.exe` to
+unpack the cabinet into a fresh `X:\bootbeam-xpd` folder on the PE RAM disk,
+deletes the cabinet, and runs `drvload` on each INF whose class is `Net`,
+`SCSIAdapter` or `HDC`. Because the cabinet arrives before the network starts,
+Windows PE gets the ISO's drivers even when its own driver store has no working
+network driver for the computer. This uses about 30 MB of Windows PE memory
+during startup and loads the drivers into Windows PE only, not into the Windows
+that `winnt32` copies to disk. The option is experimental and has not yet been
+verified in a live Windows PE; the server-side extraction and the generated
+cabinet were checked against Windows XP SP3 media with Windows' `expand.exe`.
+64-bit XP/2003 media get 64-bit drivers, but 64-bit Windows PE rejects unsigned
+64-bit kernel drivers, so only signed drivers load there (the same rule as the
+Drivers page). 32-bit XP/2003 media must use a 32-bit Windows PE and 64-bit
+media a 64-bit one, because `winnt32.exe` must match the PE.
 
 **Windows (Vista and later):** `wimboot` starts Windows PE from the ISO's `boot.wim`. Bootbeam also
 injects `winpeshl.ini` and `install.bat` into WinPE; they connect to the ISO's
@@ -233,15 +300,48 @@ image boots, Bootbeam's initrd hook adds a small script to the distro's own
 initramfs; casper runs it at its `casper-bottom` stage, after the live system's
 writable overlay is mounted, downloads the helper for the PC's architecture
 into that overlay and enables a systemd service. Nothing inside the ISO is
-changed, and the helper disappears with the live session. The picture comes
-from the X server (Xorg, or the Xwayland most Wayland desktops run). On GNOME
-with Wayland (Fedora, AlmaLinux, Rocky and Ubuntu live images) the helper asks
-GNOME's own screen-cast and remote-input interface instead, which a program in
-the user's own session may use without a permission prompt: it needs `python3`
-with PyGObject and `gst-launch-1.0` with its PipeWire plugin in the live system,
-and GNOME shows its screen-sharing icon while the dashboard is watching. Other
-Wayland desktops (KDE, Sway) are not covered yet; commands still run as root in
-the live system there.
+changed, and the helper disappears with the live session. On an X11 session the
+picture and input come from the X server. On a native Wayland session the helper
+never presents Xwayland's root window as the desktop picture: it checks for a
+live Wayland socket in the desktop user's runtime directory and picks a native
+Wayland path instead. Xwayland input is only a last fallback for X11 apps when
+no native capture path exists, and X11 capture is used only on X11 sessions.
+
+On GNOME with Wayland (Fedora, AlmaLinux, Rocky and Ubuntu live images) the
+helper asks GNOME's own screen-cast and remote-input interface, which a program
+in the user's own session may use without a permission prompt; it needs
+`python3` with PyGObject and `gst-launch-1.0` with its PipeWire plugin in the
+live system, and GNOME shows its screen-sharing icon while the dashboard is
+watching.
+
+Other Wayland desktops use a generic backend built into the same helper binary,
+with no libraries, Python or other packages needed in the live system:
+
+- **KDE Plasma** captures through the desktop portal's `Screenshot` interface
+  (non-interactive) and sends input through KDE's fake-input protocol. A small
+  pure-Go D-Bus client talks to the session bus; the portal's temporary PNG is
+  removed after it is converted to the dashboard JPEG.
+- **KDE Plasma 6 and other desktops that offer programs no capture or input
+  protocol** (Plasma does not advertise its fake-input protocol to ordinary
+  programs): the picture comes from the desktop's own screenshot tool run as
+  the desktop user (Spectacle, `grim` or `gnome-screenshot`, whichever exists,
+  then the desktop portal), and typing and clicks go through a virtual keyboard
+  and a virtual absolute pointer made with `/dev/uinput`, which the root helper
+  may use. The compositor sees them as ordinary attached hardware. If the live
+  system has no uinput driver the picture still shows and the dashboard
+  reports that input is unavailable.
+- **Sway, Hyprland and other wlroots-based compositors** capture with
+  `wlr-screencopy` and send input through the wlroots virtual-pointer and
+  virtual-keyboard protocols. A small pure-Go Wayland wire client speaks the
+  protocols directly; the US keyboard map is embedded in the helper.
+
+The Wayland backend has to run as the desktop user to open that user's Wayland
+socket and session bus, so the root helper starts a child copy of itself with
+the desktop user's UID and talks to it over stdin/stdout JSON; frames are written
+atomically to one shared JPEG file. Output positions from `xdg-output` define
+the logical desktop, multiple monitors are composed into one picture, and
+dashboard clicks are mapped to those coordinates. The generic backend is tried
+after GNOME's interface and before any Xwayland fallback.
 
 Other Linux live images (Fedora, Arch Linux, Manjaro, openSUSE and anything else
 that is not casper or live-boot) get the same helper without any initramfs change:
@@ -305,9 +405,19 @@ port 445 back. Nothing is extracted from the ISO in either mode. Windows-sharing
 mode needs Windows 8 / Server 2012 or newer on the computer running Bootbeam (it
 uses the `SmbShare` PowerShell module); the built-in share works on any Windows.
 
-WinPE needs a network driver for the target computer's network card. Windows
-Vista and Windows 7 media are old; if `net use` or the share mount fails in
-WinPE, add the driver to `boot.wim` (or use newer Windows media). The generated `install.bat` (including an external share's
+WinPE needs a network driver for the target computer's network card. The
+generated `install.bat` injects the selected driver folders before `wpeinit`,
+and after a few failed share attempts it scans the PE's own
+`DriverStore\FileRepository` INFs and runs `drvload` on the network and storage
+classes (`Net`, `SCSIAdapter`, `HDC`; from the broad `System` class it loads
+only `net*.inf` network drivers) in both 32-bit and 64-bit
+Windows PE. For a Windows 2000/XP/2003 image with **Load the ISO's own
+drivers** on, the ISO's network and storage drivers are packed into a cabinet
+that starts with Windows PE, and `install.bat` unpacks and loads them before
+`wpeinit` (see above). Windows Vista and Windows 7 media are
+old; if `net use` or the share
+mount still fails, add the driver on the Drivers page (or use newer Windows
+media). The generated `install.bat` (including an external share's
 password) is served from the same unauthenticated LAN endpoint as the ISO, so use
 a dedicated read-only account for an external share.
 
@@ -381,8 +491,8 @@ image's kernel line, without extracting the ISO or adding a RAM copy.
   it boots; a normal live desktop usually does not.
 - **Preseed** serves `preseed.cfg` and passes `auto=true
   priority=critical preseed/url=...` for Debian/Ubuntu debian-installer media.
-  Debian installer ISOs themselves are still reported as not network-bootable
-  by Bootbeam, so this is useful with a d-i image that Bootbeam can boot.
+  Debian installer discs boot through the NBD network-disk path above; preseed
+  is still useful with other d-i based images that Bootbeam can boot.
 - **Kickstart** serves `ks.cfg` and passes `inst.ks=...` for Anaconda
   (Fedora / RHEL-family) installers. Their existing `inst.repo=` boot line
   continues to read packages from the ISO.
@@ -438,8 +548,20 @@ network with strangers on it:
 
 - **Drivers:** put each driver in its own folder inside `pxe-data/drivers/`,
   pick them on the Drivers page and tick **Use drivers** on a Windows image.
-  They are loaded into Windows PE and added to the installed Windows through
-  the answer file. 32-bit and 64-bit media are detected.
+  For Windows Vista and later (`wimboot`) images they are loaded into Windows
+  PE and added to the installed Windows through the answer file. For Windows
+  2000 / XP / 2003 (`winnt32`) images they are loaded into the Windows PE that
+  runs `winnt32` only, not into the installed XP/2003 system. 32-bit and 64-bit
+  media are detected; keep 32-bit and 64-bit drivers in separate folders because
+  the selected folders are sent to every image that uses drivers. In 32-bit
+  Windows PE many unsigned 32-bit drivers load directly; 64-bit Windows PE
+  requires signed drivers and Bootbeam does not enable `testsigning`.
+  On Windows 2000 / XP / 2003 image cards, **Load the ISO's own drivers**
+  packs the ISO's network and storage INFs and `.sys` files (from `I386` or
+  `AMD64`) on the server into a small cabinet that starts with Windows PE, and
+  `install.bat` unpacks it and runs `drvload` on them before `wpeinit` (about
+  30 MB of PE memory during startup; loaded into Windows PE only; experimental;
+  64-bit Windows PE still requires signed 64-bit drivers).
 - **Capture:** each Windows image has a Capture entry in the boot menu
   (Tools > Capture a computer's disk). It starts Windows PE without Setup;
   then choose the disk in the computer's page and press **Capture disk** to
@@ -489,17 +611,22 @@ other operating systems you serve belong to their vendors.
   hardware. Boot-tested: Windows Vista, 7 and 10 Setup through wimboot, Windows
   Setup reading `install.wim` from the built-in SMB2 share, Windows
   2000/XP/2003 Setup through another image's Windows PE, the WinPE helper's
-  remote screen, Ubuntu, Mint, Debian Live, Kali Live, Fedora Live and
-  Silverblue, AlmaLinux Live, Arch Linux, Manjaro, ArchBang (NFS and HTTP
-  fallback), NixOS, Alpine Linux, openSUSE Live, menus, the web UI and
-  remember-me boot choices. Also tested without a client: ISO/UDF reading, DHCP and TFTP packets,
+  remote screen, Ubuntu, Mint, Debian Live, Kali Live, Debian and Kali
+  installers, Fedora Live and Silverblue, AlmaLinux Live, Arch Linux, CachyOS,
+  Manjaro, ArchBang (NFS and HTTP fallback), NixOS, Alpine Linux, openSUSE Live, menus,
+  the web UI and remember-me boot choices. Also tested without a client: ISO/UDF reading, DHCP and TFTP packets,
   per-connection sockets on Linux, the hook's download script, the cpio archive
   format, and the SMB2 share against the real Windows SMB client (NTLMv2 login,
   wrong password rejected, directory listing, attributes, and reading
   `install.wim` in 64 KB/1 MB chunks). **Not tested:** physical machines,
   multiple connections on Windows and macOS, and the Windows file-sharing mode
   end to end (its mount and share commands have not yet been exercised against
-  a real ISO). Please try it in a VM network first.
+  a real ISO). The DriverStore class scan and driver folders on Windows
+  2000/XP/2003 images still need a live Windows PE test. The XP ISO driver
+  loader batch was checked against a real XP SP3 ISO with Windows 7 PE's
+  `expand.exe` and a logging stand-in for `drvload` (127 INFs loaded, about
+  73 MB unpacked), not inside Windows PE yet. Please try it in a VM network
+  first.
 - The WinPE helper has been exercised inside the tested Windows PE / Setup
   sessions (Vista, 7, 10 and the Windows 2000/XP/2003 flow) and on a normal
   Windows 10 desktop. The embedded helper is built with Go 1.10.8, the last
@@ -509,8 +636,16 @@ other operating systems you serve belong to their vendors.
 - The Linux live helper was tested against a virtual X server (screen, clicks,
   typing and commands), against a rootless Xwayland (where it keeps working
   for commands and reports that the picture is unavailable), and in VM live
-  sessions. The GNOME Wayland remote screen is new and lightly tested. On a
-  purely Wayland desktop without the GNOME path, expect commands only.
+  sessions. The GNOME Wayland remote screen and the KDE Plasma 6
+  screenshot/uinput path are new and lightly tested. The generic Wayland
+  backend is covered by protocol tests against fake Wayland compositors and a
+  fake session bus (screen-copy, virtual pointer and keyboard, KDE fake input,
+  screenshot-tool and portal capture, portal reconnect, multi-output
+  composition, and the parent/child helper protocol); the wlroots path has not
+  yet been tested on a real Sway or Hyprland desktop session. On a Wayland
+  desktop whose compositor offers none of these interfaces and has no usable
+  screenshot tool or portal, expect commands only, with input reaching X11
+  apps through Xwayland where available and no picture.
 - Secure Boot works only with the signed loader (Settings), and not for Linux kernels.
 - Windows: the built-in install share needs TCP 445 free. On Windows the page's
   **Free port 445** button stops the "Server" service and its SMB drivers (and

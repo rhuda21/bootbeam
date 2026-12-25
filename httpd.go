@@ -48,6 +48,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/api/boot", a.guard(a.hBootTarget))
 	mux.HandleFunc("/api/server", a.guard(a.hServer))
 	mux.HandleFunc("/api/quit", a.guard(a.hQuit))
+	mux.HandleFunc("/api/reset", a.guard(a.hReset))
 	mux.HandleFunc("/api/disk-assignment", a.guard(a.hDiskAssignment))
 	mux.HandleFunc("/api/config", a.guard(a.hConfig))
 	mux.HandleFunc("/api/dhcp", a.guard(a.hDHCP))
@@ -311,7 +312,22 @@ func (a *App) hBootTarget(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Image = strings.TrimSpace(req.Image)
 	a.mu.Lock()
-	if req.Image != "" {
+	// "capture:<image id>" starts that Windows installer's Windows PE in
+	// capture mode, once, for one computer.
+	if strings.HasPrefix(req.Image, bootCapturePrefix) {
+		id := strings.TrimPrefix(req.Image, bootCapturePrefix)
+		ok := false
+		for _, im := range a.st.Images {
+			if im.ID == id && im.Mode == "wimboot" && bootableImage(im) {
+				ok = true
+			}
+		}
+		if !ok || req.Remember || strings.TrimSpace(req.MAC) == "" {
+			a.mu.Unlock()
+			http.Error(w, "capture mode needs one computer and a Windows installer image (it is used once)", http.StatusBadRequest)
+			return
+		}
+	} else if req.Image != "" {
 		found := false
 		for _, im := range a.st.Images {
 			if im.ID == req.Image && bootableImage(im) {
@@ -369,6 +385,9 @@ func (a *App) hBootTarget(w http.ResponseWriter, r *http.Request) {
 }
 
 const bootMenuOnce = "@menu"
+
+// bootCapturePrefix marks a one-time capture-mode choice in the boot choices.
+const bootCapturePrefix = "capture:"
 
 func normalizeClientMAC(value string) (string, bool) {
 	mac, err := net.ParseMAC(strings.TrimSpace(value))
@@ -671,7 +690,9 @@ func (a *App) hWinSMB(w http.ResponseWriter, r *http.Request) {
 // 2000/XP/2003 image.
 type imageView struct {
 	*Image
-	PE    string `json:"pe,omitempty"`
+	PE    string `json:"pe,omitempty"`    // Windows PE that actually runs Setup
+	PERec string `json:"peRec,omitempty"` // recommended Windows PE for this media
+	PEErr string `json:"peErr,omitempty"` // why the saved Windows PE cannot be used
 	SBOK  bool   `json:"sbOk"`            // can boot with UEFI Secure Boot on
 	SBWhy string `json:"sbWhy,omitempty"` // why not
 }
@@ -687,8 +708,13 @@ func (a *App) hImages(w http.ResponseWriter, r *http.Request) {
 			v := imageView{Image: im}
 			v.SBOK, v.SBWhy = secureBootOK(im)
 			if im.Mode == "winnt32" {
+				if rec := a.peRecommendedFor(im); rec != nil {
+					v.PERec = rec.ID
+				}
 				if pe, err := a.peSourceFor(im); err == nil {
 					v.PE = pe.ID
+				} else {
+					v.PEErr = err.Error()
 				}
 			}
 			views = append(views, v)
@@ -719,19 +745,33 @@ func (a *App) hImages(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) addISO(p string, linked bool) (*Image, error) {
 	st, err := os.Stat(p)
-	if err != nil || st.IsDir() {
-		return nil, errors.New("file not found: " + p)
+	if err != nil {
+		return nil, errors.New("file or folder not found: " + p)
 	}
+	folder := st.IsDir()
 	iso, err := openISO(p)
 	if err != nil {
 		return nil, err
 	}
 	base := strings.TrimSuffix(filepath.Base(p), filepath.Ext(p))
+	size := st.Size()
+	if folder {
+		base, size, linked = filepath.Base(p), dirTreeSize(p), true
+	}
 	name, rc := detect(iso, base)
+	if folder {
+		if ok, why := folderBootable(rc); !ok {
+			iso.close()
+			return nil, errors.New("this folder cannot be started from the network: " + why)
+		}
+	}
 	img := &Image{
-		ID: randHex(4), Name: name, Path: p, Size: st.Size(), Linked: linked,
+		ID: randHex(4), Name: name, Path: p, Size: size, Linked: linked, Folder: folder,
 		Distro: rc.Distro, Mode: rc.Mode, Kernel: rc.Kernel, Initrds: rc.Initrds,
-		Wim: rc.Wim, HookOK: rc.HookOK, Hook: rc.Hook, ArchHook: rc.ArchHook, SuseNFS: rc.SuseNFS, NixLoop: rc.NixLoop, HookArgs: rc.HookArgs, Args: rc.Args, SMBArgs: rc.SMBArgs, NFSArgs: rc.NFSArgs, UseNFS: rc.UseNFS, NFSChoiceSet: true, Note: rc.Note, Added: time.Now(),
+		Wim: rc.Wim, HookOK: rc.HookOK, Hook: rc.Hook, ArchHook: rc.ArchHook, SuseNFS: rc.SuseNFS, NixLoop: rc.NixLoop, DebLoop: rc.DebLoop, HookArgs: rc.HookArgs, Args: rc.Args, SMBArgs: rc.SMBArgs, NFSArgs: rc.NFSArgs, UseNFS: rc.UseNFS, NFSChoiceSet: true, Note: rc.Note, Added: time.Now(),
+	}
+	if folder {
+		img.HookOK, img.Hook = false, false // the RAM download needs the ISO file
 	}
 	if img.Mode == "wimboot" {
 		img.Arch = windowsArch(iso)
@@ -1193,6 +1233,7 @@ func (a *App) hImage(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Hook      *bool          `json:"hook"`
 			Drivers   *bool          `json:"drivers"`
+			XPDrivers *bool          `json:"xpDrivers"`
 			UseNFS    *bool          `json:"useNfs"`
 			Share     *string        `json:"share"`
 			ShareUser *string        `json:"shareUser"`
@@ -1242,12 +1283,20 @@ func (a *App) hImage(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if req.Drivers != nil {
-			if *req.Drivers && found.Mode != "wimboot" {
+			if *req.Drivers && found.Mode != "wimboot" && found.Mode != "winnt32" {
 				a.mu.Unlock()
 				http.Error(w, "drivers can only be added to Windows images", http.StatusBadRequest)
 				return
 			}
 			found.Drivers = *req.Drivers
+		}
+		if req.XPDrivers != nil {
+			if *req.XPDrivers && !xpDriversAllowed(found) {
+				a.mu.Unlock()
+				http.Error(w, "the ISO's own drivers can only be loaded in 32-bit Windows PE for Windows 2000/XP/2003 images", http.StatusBadRequest)
+				return
+			}
+			found.XPDrivers = *req.XPDrivers
 		}
 		if req.UseNFS != nil {
 			if *req.UseNFS && (found.Mode != "linux" || found.NFSArgs == "") {
@@ -1276,7 +1325,7 @@ func (a *App) hImage(w http.ResponseWriter, r *http.Request) {
 			if pe != "" {
 				if found.Mode != "winnt32" {
 					a.mu.Unlock()
-					http.Error(w, "only Windows 2000/XP/2003 images choose the Windows PE that runs Setup", http.StatusBadRequest)
+					http.Error(w, "only Windows 2000/XP/2003 images choose the Windows PE that runs winnt32 (Vista and later use their own)", http.StatusBadRequest)
 					return
 				}
 				want := found.Arch
@@ -1370,13 +1419,14 @@ func (a *App) hImage(w http.ResponseWriter, r *http.Request) {
 		a.st.NextBoot = ""
 	}
 	if iso, ok := a.isos[id]; ok {
-		iso.f.Close()
+		iso.close()
 		delete(a.isos, id)
 	}
 	a.saveLocked()
 	a.mu.Unlock()
+	a.xpdForget(id)
 	a.windowsSMBForget(id)
-	if gone != nil && !gone.Linked {
+	if gone != nil && !gone.Linked && !gone.Folder {
 		os.Remove(gone.Path)
 	}
 	a.ensureSMB()
@@ -1550,9 +1600,17 @@ func (a *App) hMenu(w http.ResponseWriter, r *http.Request) {
 	}
 	forceMenu := false
 	cleared := false
+	var captureIm *Image
 	if id := a.st.BootOne[mac]; id != "" {
 		if id == bootMenuOnce {
 			forceMenu = true
+		} else if strings.HasPrefix(id, bootCapturePrefix) {
+			for _, im := range imgs {
+				if im.ID == strings.TrimPrefix(id, bootCapturePrefix) && im.Mode == "wimboot" {
+					captureIm = im
+				}
+			}
+			forceMenu = captureIm == nil
 		} else {
 			for _, im := range imgs {
 				if im.ID == id {
@@ -1625,6 +1683,16 @@ func (a *App) hMenu(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "text/plain")
+	if captureIm != nil {
+		a.touch(ip, mac, arch, "Starting capture mode (chosen in Bootbeam)", captureIm.Name)
+		var b strings.Builder
+		b.WriteString("#!ipxe\nimgfree\n")
+		if a.writeCaptureBoot(&b, captureIm, base) {
+			fmt.Fprintf(&b, ":failed\necho Boot failed. Press any key to return to the boot menu.\nprompt\nchain %s/menu.ipxe?mac=${net0/mac}&arch=${buildarch}&platform=${platform}&sb=${sb} || exit\n", base)
+			io.WriteString(w, b.String())
+			return
+		}
+	}
 	if direct != nil && bootableImage(direct) {
 		a.touch(ip, mac, arch, "Starting "+direct.Name+" (chosen in Bootbeam)", direct.Name)
 		var b strings.Builder
@@ -1847,6 +1915,10 @@ func (a *App) writeWinPEInjects(b *strings.Builder, im *Image, base string) {
 	fmt.Fprintf(b, "imgfetch --name winpeagent.exe %s/agent.exe winpeagent.exe || goto failed\n", base)
 	fmt.Fprintf(b, "imgfetch --name winpeagent32.exe %s/agent.exe?arch=i386 winpeagent32.exe || goto failed\n", base)
 	a.driverPlanFor(im).writeFetch(b, base)
+	if im.XPDrivers && xpDriversAllowed(im) {
+		// Optional: a missing bundle must not stop Windows PE from booting.
+		fmt.Fprintf(b, "imgfetch --name %s %s/winpe/%s/xpd.cab %s || echo Bootbeam: could not fetch the ISO driver bundle; continuing without it\n", xpdCabName, base, im.ID, xpdCabName)
+	}
 }
 
 // writeCaptureBoot starts Windows PE in capture mode: no Setup, no answer
@@ -1900,6 +1972,20 @@ func bitsWord(arch string) string {
 // image. The image can name one; otherwise the best installed Windows PE of the
 // same architecture is used, because those Setup media have none.
 func (a *App) peSourceFor(im *Image) (*peSource, error) {
+	return a.peSourceChoice(im, im.PEImage)
+}
+
+// peRecommendedFor returns the default Windows PE for a Windows 2000/XP/2003
+// image, ignoring any explicit PEImage choice.
+func (a *App) peRecommendedFor(im *Image) *peSource {
+	pe, err := a.peSourceChoice(im, "")
+	if err != nil {
+		return nil
+	}
+	return pe
+}
+
+func (a *App) peSourceChoice(im *Image, chosen string) (*peSource, error) {
 	arch := im.Arch
 	if arch == "" {
 		arch = "x86"
@@ -1913,8 +1999,8 @@ func (a *App) peSourceFor(im *Image) (*peSource, error) {
 		if pe == nil || pe.Mode != "wimboot" || len(pe.Wim) == 0 || pe.Arch != arch {
 			continue
 		}
-		if im.PEImage != "" {
-			if pe.ID == im.PEImage {
+		if chosen != "" {
+			if pe.ID == chosen {
 				best = pe
 				break
 			}
@@ -1925,24 +2011,26 @@ func (a *App) peSourceFor(im *Image) (*peSource, error) {
 		}
 	}
 	if best == nil {
-		if im.PEImage != "" {
+		if chosen != "" {
 			return nil, fmt.Errorf("the Windows PE image chosen for this image is missing, or is not a %s Windows installer; add one or pick another Windows PE on this image", want)
 		}
-		return nil, fmt.Errorf("no %s Windows PE is installed; add a Windows Vista/7/8/10/11 installer image, which provides the Windows PE that runs Setup", want)
+		return nil, fmt.Errorf("no %s Windows PE is installed; add a Windows Vista/7/8/8.1 installer image (a Windows 7 image is best for old hardware), which provides the Windows PE that runs Setup", want)
 	}
 	return &peSource{ID: best.ID, Name: best.Name, Wim: append([]wimFile(nil), best.Wim...)}, nil
 }
 
-// peRank scores a Windows installer image for running winnt32. Windows PE 4/5
-// (Windows 8 / 8.1) is the best choice: it brings modern storage and USB
-// drivers and still runs Windows 2000/XP's winnt32.exe. Windows 10/11 PE is
-// incompatible with winnt32, so it is only used when nothing else exists.
+// peRank scores a Windows installer image for running winnt32. Windows 7 PE is
+// preferred for old Windows 2000/XP/2003 hardware: it still translates older
+// NDIS 5.x network drivers (Windows 8 and later removed them), and the 32-bit
+// version allows unsigned drivers in most cases. Windows 8/8.1 PE also runs
+// winnt32; Vista PE is older still; Windows 10/11 PE is incompatible with
+// winnt32, so it is only used when nothing else exists.
 func peRank(name string) int {
 	n := strings.ToLower(name)
 	switch {
-	case strings.Contains(n, "8.1") || strings.Contains(n, "windows 8"):
-		return 4
 	case strings.Contains(n, "windows 7"):
+		return 4
+	case strings.Contains(n, "8.1") || strings.Contains(n, "windows 8"):
 		return 3
 	case strings.Contains(n, "vista"):
 		return 2
@@ -1965,6 +2053,8 @@ func (a *App) writeImageBoot(b *strings.Builder, im *Image, base string) bool {
 		if !a.smbReady(im) {
 			fmt.Fprintf(b, "echo WARNING: no install share is available for %s. Windows Setup will start, but it cannot find install.wim.\n", menuClean.Replace(im.Name))
 		}
+		// Windows Vista and later media boot their own Windows PE, which
+		// matches their sources\setup.exe and includes their iSCSI support.
 		a.writeWinPEInjects(b, im, base)
 		if ua := unattendedFiles(im, a.driverPlanFor(im).peDirs()); ua != nil {
 			for _, name := range []string{unattendBIOS, unattendUEFI} {
@@ -2099,7 +2189,7 @@ func (a *App) writeImageBoot(b *strings.Builder, im *Image, base string) bool {
 		}
 		// Everything the initrd hooks above do not cover (Fedora, Arch,
 		// Manjaro, openSUSE ...) gets the helper through systemd instead.
-		if !agentHook && !im.ArchHook {
+		if !agentHook && !im.ArchHook && !im.DebLoop {
 			a.mu.Lock()
 			agentKey := a.st.Config.AgentKey
 			a.mu.Unlock()
@@ -2109,7 +2199,7 @@ func (a *App) writeImageBoot(b *strings.Builder, im *Image, base string) bool {
 		for _, ir := range im.Initrds {
 			fmt.Fprintf(b, "initrd %s/f/%s/%s || goto failed\n", base, im.ID, ir)
 		}
-		if useHook || useSMB || agentHook || im.ArchHook || ((im.SuseNFS || im.NixLoop) && nfsHost != "") { // appended last: the kernel unpacks it after the distro's own initrd
+		if useHook || useSMB || agentHook || im.ArchHook || im.DebLoop || ((im.SuseNFS || im.NixLoop) && nfsHost != "") { // appended last: the kernel unpacks it after the distro's own initrd
 			fmt.Fprintf(b, "initrd %s/hook/%s.cpio || goto failed\n", base, im.ID)
 		}
 		b.WriteString("boot || goto failed\n")
@@ -2156,14 +2246,29 @@ func (a *App) hWinPE(w http.ResponseWriter, r *http.Request) {
 	}
 	id, name := rest[:i], rest[i+1:]
 	switch name {
-	case "install.bat", "winpeshl.ini", unattendBIOS, unattendUEFI:
+	case "install.bat", "winpeshl.ini", unattendBIOS, unattendUEFI, "xpd.cab":
 	default:
 		http.NotFound(w, r)
 		return
 	}
-	im, _ := a.findImage(id)
+	im, iso := a.findImage(id)
 	if im == nil || (im.Mode != "wimboot" && im.Mode != "winnt32") {
 		http.NotFound(w, r)
+		return
+	}
+	if name == "xpd.cab" {
+		if !im.XPDrivers || !xpDriversAllowed(im) {
+			http.NotFound(w, r)
+			return
+		}
+		bundle, err := a.xpdBundleFor(im, iso)
+		if err != nil {
+			http.Error(w, "cannot build the ISO driver bundle: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/vnd.ms-cab-compressed")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Write(bundle.Cab)
 		return
 	}
 	var install, winpeshl string
@@ -2269,6 +2374,11 @@ func (a *App) winpeScripts(im *Image, host string) (string, string) {
 	b.WriteString("echo.\r\n")
 	b.WriteString("echo Bootbeam: preparing Windows Setup...\r\n")
 	a.driverPlanFor(im).writeBatch(&b)
+	if im.XPDrivers && xpDriversAllowed(im) {
+		// Unpack and load the ISO's own drivers before wpeinit starts the
+		// network, so a network card Windows PE has no driver for still works.
+		b.WriteString("call :loadxpd\r\n")
+	}
 	b.WriteString("echo Bootbeam: starting the network in the background (wpeinit)...\r\n")
 	// Run wpeinit detached: on some machines it hangs for minutes, and the
 	// batch must keep going and retry the connection instead of waiting.
@@ -2384,7 +2494,8 @@ func (a *App) winpeScripts(im *Image, host string) (string, string) {
 	b.WriteString("echo Connected: %ROOT% is %DRV%\r\n")
 	if im.Mode == "winnt32" {
 		// Windows 2000/XP/2003: the media's own winnt32.exe does the copying.
-		writeWinnt32Batch(&b, "%DRV%"+rel+`\i386`)
+		// 32-bit media keep Setup in I386; XP x64 and Server 2003 x64 use AMD64.
+		writeWinnt32Batch(&b, "%DRV%"+rel+`\`+xpdISODir(im.Arch), im.XPDrivers && xpDriversAllowed(im))
 		return b.String(), winpeshlIni
 	}
 	// Run the WinPE Setup binary, not the media-root launcher. On Vista and
@@ -2435,17 +2546,83 @@ func (a *App) winpeScripts(im *Image, host string) (string, string) {
 
 const winpeshlIni = "[LaunchApps]\r\n\"install.bat\"\r\n"
 
-// writeWinPEDiagnose writes the two subroutines install.bat calls with `call`
-// while it waits for the network: loading the network drivers Windows PE ships
-// but does not install, and printing what the network is doing.
-func writeWinPEDiagnose(b *strings.Builder) {
+// writeWinPELoadDrivers writes the :loaddrivers subroutine for install.bat.
+// After the first connection attempts fail, load the network and storage
+// drivers Windows PE ships in its DriverStore but does not start on its own.
+// The loop discovers INFs by class instead of hard-coding x64 file names, so it
+// works for 32-bit and 64-bit PE and finds each driver's actual folder name.
+// System is a broad class: it holds the server network drivers netbvbda.inf and
+// netevbda.inf, but also base system INFs (acpi.inf, machine.inf and others),
+// so only net*.inf files from System are loaded.
+func writeWinPELoadDrivers(b *strings.Builder) {
 	b.WriteString(":loaddrivers\r\n")
 	b.WriteString("echo.\r\n")
-	b.WriteString("echo Bootbeam: loading network drivers from the WinPE driver store...\r\n")
-	b.WriteString("for %%N in (net1kx64.inf net1qx64.inf net1yx64.inf netrtl64.inf netb57va.inf netnvm64.inf) do for /d %%D in (\"%SystemRoot%\\System32\\DriverStore\\FileRepository\\%%N_*\") do drvload \"%%D\\%%N\"\r\n")
+	b.WriteString("echo Bootbeam: loading network and storage drivers from the WinPE driver store...\r\n")
+	b.WriteString("for /r \"%SystemRoot%\\System32\\DriverStore\\FileRepository\" %%F in (*.inf) do call :loaddriver \"%%F\"\r\n")
 	b.WriteString("net start dhcp >nul 2>&1\r\n")
 	b.WriteString("ipconfig /renew >nul 2>&1\r\n")
 	b.WriteString("exit /b 0\r\n")
+	b.WriteString(":loaddriver\r\n")
+	b.WriteString("set \"BB_INF=%~1\"\r\n")
+	b.WriteString("set \"BB_NAME=%~nx1\"\r\n")
+	b.WriteString("set \"BB_CLASS=\"\r\n")
+	// INF files write the class both as "Class = Net" and "Class=Net".
+	// The tab must come before the space in delims; with " <tab>" cmd drops
+	// the space delimiter and "Class = Net" is not recognised.
+	b.WriteString("for /f \"usebackq tokens=1,2 delims==\t \" %%A in (\"%BB_INF%\") do if not defined BB_CLASS if /i \"%%A\"==\"Class\" set \"BB_CLASS=%%B\"\r\n")
+	b.WriteString("if /i \"%BB_CLASS%\"==\"Net\" drvload \"%BB_INF%\" >nul 2>&1\r\n")
+	b.WriteString("if /i \"%BB_CLASS%\"==\"SCSIAdapter\" drvload \"%BB_INF%\" >nul 2>&1\r\n")
+	b.WriteString("if /i \"%BB_CLASS%\"==\"HDC\" drvload \"%BB_INF%\" >nul 2>&1\r\n")
+	b.WriteString("if /i not \"%BB_CLASS%\"==\"System\" exit /b 0\r\n")
+	b.WriteString("if /i not \"%BB_NAME:~0,3%\"==\"net\" exit /b 0\r\n")
+	b.WriteString("drvload \"%BB_INF%\" >nul 2>&1\r\n")
+	b.WriteString("exit /b 0\r\n")
+}
+
+// writeXPDriverLoader writes the :loadxpd subroutine for install.bat of a
+// Windows 2000/XP/2003 image when the image's "ISO's own drivers" option is
+// on. Bootbeam builds one uncompressed cabinet of the ISO's network and
+// storage INFs and their SYS files on the server and wimboot injects it into
+// Windows PE before Windows PE starts. install.bat calls this before wpeinit,
+// so Windows PE gets those drivers even when its own driver store has no
+// working network driver and the network is not up yet. Windows PE's own
+// expand.exe unpacks the cabinet into the PE RAM disk, then drvload tries each
+// INF. The files stay in Windows PE only; nothing is added to the XP/2003
+// files that winnt32 copies to the disk. 32-bit media use a 32-bit PE and
+// I386 drivers; 64-bit media use a 64-bit PE and AMD64 drivers (which still
+// must be signed for 64-bit Windows PE to accept them).
+func writeXPDriverLoader(b *strings.Builder) {
+	b.WriteString(":loadxpd\r\n")
+	b.WriteString("if /i not \"%PROCESSOR_ARCHITECTURE%\"==\"x86\" if /i not \"%PROCESSOR_ARCHITECTURE%\"==\"AMD64\" exit /b 0\r\n")
+	b.WriteString("set \"BB_XPD=X:\\bootbeam-xpd\"\r\n")
+	b.WriteString("set \"BB_XPDCAB=%SystemRoot%\\System32\\" + xpdCabName + "\"\r\n")
+	b.WriteString("if not exist \"%BB_XPDCAB%\" exit /b 0\r\n")
+	b.WriteString("echo Bootbeam: loading the network and storage drivers from this ISO into Windows PE...\r\n")
+	b.WriteString("if exist \"%BB_XPD%\" rd /s /q \"%BB_XPD%\" >nul 2>&1\r\n")
+	b.WriteString("mkdir \"%BB_XPD%\" >nul 2>&1\r\n")
+	// No trailing backslash on the destination: in a batch file "\"%VAR%\\\""
+	// passes a literal quote to expand.exe's argument parser, which then fails
+	// to open the output directory. -F:* is required for a multi-file cabinet.
+	b.WriteString("expand \"%BB_XPDCAB%\" -F:* \"%BB_XPD%\" >nul 2>&1\r\n")
+	b.WriteString("del \"%BB_XPDCAB%\" >nul 2>&1\r\n")
+	b.WriteString("if not exist \"%BB_XPD%\\*.inf\" exit /b 0\r\n")
+	b.WriteString("for %%F in (\"%BB_XPD%\\*.inf\") do call :loadxpdinf \"%%~F\"\r\n")
+	b.WriteString("exit /b 0\r\n")
+	b.WriteString(":loadxpdinf\r\n")
+	b.WriteString("if not exist \"%~1\" exit /b 0\r\n")
+	b.WriteString("set \"BB_XINF=%~1\"\r\n")
+	b.WriteString("set \"BB_XCLASS=\"\r\n")
+	b.WriteString("for /f \"usebackq tokens=1,2 delims==\t \" %%A in (\"%BB_XINF%\") do if not defined BB_XCLASS if /i \"%%A\"==\"Class\" set \"BB_XCLASS=%%B\"\r\n")
+	b.WriteString("if /i not \"%BB_XCLASS%\"==\"Net\" if /i not \"%BB_XCLASS%\"==\"SCSIAdapter\" if /i not \"%BB_XCLASS%\"==\"HDC\" exit /b 0\r\n")
+	b.WriteString("drvload \"%BB_XINF%\" >nul 2>&1\r\n")
+	b.WriteString("exit /b 0\r\n")
+}
+
+// writeWinPEDiagnose writes the two subroutines install.bat calls with `call`
+// while it waits for the network: loading the network and storage drivers
+// Windows PE ships but does not install, and printing what the network is doing.
+func writeWinPEDiagnose(b *strings.Builder) {
+	writeWinPELoadDrivers(b)
 	b.WriteString(":diagnose\r\n")
 	b.WriteString("echo.\r\n")
 	b.WriteString("echo --- Bootbeam: network diagnose ---\r\n")
@@ -2460,16 +2637,31 @@ func writeWinPEDiagnose(b *strings.Builder) {
 	b.WriteString("exit /b 0\r\n")
 }
 
+// xpDriversAllowed reports whether the image can use its ISO's own XP/2003
+// drivers in Windows PE: 32-bit and 64-bit Windows 2000/XP/2003 (winnt32)
+// media. The bundle is built from the matching I386 or AMD64 Setup folder, so
+// the drivers match the PE that runs winnt32. 64-bit Windows PE still rejects
+// unsigned 64-bit kernel drivers, just like drivers added on the Drivers page.
+func xpDriversAllowed(im *Image) bool {
+	if im == nil || im.Mode != "winnt32" {
+		return false
+	}
+	return im.Arch == "" || im.Arch == "x86" || im.Arch == "amd64"
+}
+
 // writeWinnt32Batch writes the part of install.bat that installs Windows
 // 2000/XP/2003. Their Setup has no Windows PE, and its setup.exe wants a
 // bootable CD with a no-emulation El Torito catalog that network boot cannot
 // provide. The media's own winnt32.exe does the same job from inside Windows
 // PE, exactly as it does when XP is installed from a USB stick: it prepares the
-// first disk, copies $WIN_NT$.~BT and the i386 tree to it and makes it
-// bootable. Text-mode Setup then runs from the disk, so neither the ISO nor the
-// running system is read over the network. src is a batch expression such as
-// %DRV%\i386.
-func writeWinnt32Batch(b *strings.Builder, src string) {
+// first disk, copies $WIN_NT$.~BT and the Setup tree (I386 or AMD64) to it and
+// makes it bootable. Text-mode Setup then runs from the disk, so neither the
+// ISO nor the running system is read over the network. src is a batch
+// expression such as %DRV%\i386 or %DRV%\amd64. xpDrivers adds the :loadxpd
+// subroutine that unpacks the ISO's own network and storage drivers into
+// Windows PE only; install.bat calls it before wpeinit, when the fetch
+// injected the cabinet before Windows PE starts.
+func writeWinnt32Batch(b *strings.Builder, src string, xpDrivers bool) {
 	line := func(s string) { b.WriteString(s + "\r\n") }
 	line(`set "SRC=` + src + `"`)
 	line(`if not exist "%SRC%\winnt32.exe" goto nosource`)
@@ -2491,7 +2683,7 @@ func writeWinnt32Batch(b *strings.Builder, src string) {
 	line(`if not exist C:\ goto diskfailed`)
 	line(`echo Bootbeam: copying the Setup files to C: (this takes a few minutes)...`)
 	line(`cd /d "%SRC%"`)
-	// /makelocalsource copies the i386 tree, so the text-mode part needs no
+	// /makelocalsource copies the Setup tree, so the text-mode part needs no
 	// network. /noreboot keeps control: the message below must be visible, and
 	// this batch restarts the computer itself.
 	line(`winnt32.exe /syspart:C: /tempdrive:C: /makelocalsource /noreboot`)
@@ -2517,6 +2709,9 @@ func writeWinnt32Batch(b *strings.Builder, src string) {
 	line(`echo Bootbeam: winnt32.exe could not copy the Setup files to disk 0.`)
 	line(`goto failed`)
 	writeWinPEDiagnose(b)
+	if xpDrivers {
+		writeXPDriverLoader(b)
+	}
 	line(`:failed`)
 	line(`echo.`)
 	line(`echo Bootbeam: could not start Windows Setup from %SRC%.`)
@@ -2629,7 +2824,7 @@ func (a *App) noteHTTP(r *http.Request, im *Image, status string) {
 func (a *App) hISO(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/iso/"), ".iso")
 	im, _ := a.findImage(id)
-	if im == nil {
+	if im == nil || im.Folder {
 		http.NotFound(w, r)
 		return
 	}

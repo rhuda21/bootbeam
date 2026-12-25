@@ -62,9 +62,13 @@ func (a *App) windowsShare(im *Image, host string) (string, error) {
 	if err != nil {
 		return fail("could not find the ISO", err)
 	}
-	drive, mounted, err := mountISOImage(isoPath)
-	if err != nil {
-		return fail("could not mount the ISO", err)
+	drive, mounted := isoPath, false // a folder is shared as it is
+	if !im.Folder {
+		var err error
+		drive, mounted, err = mountISOImage(isoPath)
+		if err != nil {
+			return fail("could not mount the ISO", err)
+		}
 	}
 	name := winSMBShareName(im.ID)
 	if err := createReadShare(name, drive, user); err != nil {
@@ -162,6 +166,32 @@ func (a *App) windowsSMBReleaseMounts() {
 func (a *App) windowsSMBStop() {
 	a.windowsSMBUnshare()
 	a.windowsSMBReleaseMounts()
+}
+
+// windowsSMBReset removes Bootbeam's shares and mounted ISOs before the data
+// folder is erased. It also makes sure Windows' own file sharing is running
+// again if Bootbeam had stopped it to free port 445 or had started it for
+// Windows-sharing mode, so a reset never leaves Windows sharing half-stopped.
+func (a *App) windowsSMBReset(winSMB, serverStopped, startedService bool) error {
+	a.winMu.Lock()
+	hasShares := len(a.winShares) > 0
+	a.winMu.Unlock()
+	if winSMB || hasShares {
+		a.windowsSMBUnshare()
+		a.windowsSMBReleaseMounts()
+	}
+	if serverStopped || startedService {
+		if !portListening("445") {
+			if err := startServerService(); err != nil {
+				return fmt.Errorf("could not start Windows file sharing again: %w", err)
+			}
+		}
+	}
+	a.mu.Lock()
+	a.st.Config.ServerStopped = false
+	a.winSMBStartedService = false
+	a.mu.Unlock()
+	return nil
 }
 
 // ensureWindowsSMB starts the Windows file-sharing service when needed and

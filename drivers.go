@@ -2,10 +2,12 @@ package main
 
 // Driver folders for Windows images. Every sub-folder of <data>/drivers is a
 // "set" (for example Intel-NIC-Win10-x64). Selected sets are:
-//   - pushed into Windows PE by wimboot, copied to X:\bootbeam-drivers and loaded
-//     with drvload, so the network card and disks work during Setup;
-//   - named as driver paths in Setup's answer file, so Setup also installs them
-//     into the Windows it installs.
+//   - pushed into Windows PE by wimboot (for both wimboot and winnt32 images),
+//     copied to X:\bootbeam-drivers and loaded with drvload, so the network
+//     card and disks work during Setup;
+//   - named as driver paths in Setup's answer file for wimboot images, so
+//     Setup also installs them into the Windows it installs. XP/2003 winnt32
+//     images only receive them in the Windows PE that runs winnt32.
 
 import (
 	"encoding/json"
@@ -22,7 +24,11 @@ import (
 )
 
 const (
-	driverMaxFiles = 400
+	// wimboot's virtual disk holds at most 63 files (VDISK_MAX_FILES). Keep
+	// room for the other injected files: winpeshl.ini, install.bat, both
+	// winpeagent copies, the WIM loader files, wimboot's extracted bootmgr.exe
+	// and the two unattend files.
+	driverMaxFiles = 48
 	driverMaxBytes = 96 << 20
 	driverPEDir    = `X:\bootbeam-drivers`
 )
@@ -206,6 +212,11 @@ func (a *App) buildDriverPlan(selected []string) driverPlan {
 					reason = "file name " + name + " has characters Windows PE cannot receive"
 					break
 				}
+				// wimboot stores injected files in a 31-character name field.
+				if len(name) > 31 {
+					reason = "file name " + name + " is longer than Windows PE can receive (31 characters)"
+					break
+				}
 				if driverReserved[strings.ToLower(name)] {
 					reason = "file name " + name + " is reserved"
 					break
@@ -244,8 +255,10 @@ func (a *App) buildDriverPlan(selected []string) driverPlan {
 }
 
 // driverPlanFor returns the plan for an image, or nil when it uses no drivers.
+// Both wimboot and winnt32 boot Windows PE through wimboot, so both can have
+// the selected folders injected and loaded before wpeinit.
 func (a *App) driverPlanFor(im *Image) *driverPlan {
-	if im == nil || im.Mode != "wimboot" || !im.Drivers {
+	if im == nil || (im.Mode != "wimboot" && im.Mode != "winnt32") || !im.Drivers {
 		return nil
 	}
 	sel := a.selectedDriverSets(a.scanDriverSets())

@@ -350,10 +350,6 @@ func (a *App) captureScript(im *Image, host string) string {
 	b.WriteString(":stay\r\n")
 	b.WriteString("cmd /k\r\n")
 	b.WriteString("exit /b 0\r\n")
-	b.WriteString(":loaddrivers\r\n")
-	b.WriteString("for %%N in (net1kx64.inf net1qx64.inf net1yx64.inf netrtl64.inf netb57va.inf netnvm64.inf) do for /d %%D in (\"%SystemRoot%\\System32\\DriverStore\\FileRepository\\%%N_*\") do drvload \"%%D\\%%N\"\r\n")
-	b.WriteString("net start dhcp >nul 2>&1\r\n")
-	b.WriteString("ipconfig /renew >nul 2>&1\r\n")
-	b.WriteString("exit /b 0\r\n")
+	writeWinPELoadDrivers(&b)
 	return b.String()
 }

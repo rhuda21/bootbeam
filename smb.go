@@ -1698,6 +1698,9 @@ func smbMatch(pattern, name string) bool {
 // smbRoot returns the share root. Windows media keeps its real tree in UDF, so
 // prefer that when it is readable.
 func (i *isoFS) smbRoot() isoEntry {
+	if i.root != "" {
+		return isoEntry{host: i.root, dir: true}
+	}
 	if i.udf != nil {
 		return isoEntry{dir: true, u: &udfNode{lbn: i.udf.root}}
 	}
@@ -1709,6 +1712,9 @@ func (i *isoFS) smbLookup(p string) (isoEntry, bool) {
 }
 
 func (i *isoFS) smbChildren(e isoEntry) []isoEntry {
+	if i.root != "" {
+		return dirChildren(e)
+	}
 	if e.u != nil {
 		if i.udf == nil {
 			return nil

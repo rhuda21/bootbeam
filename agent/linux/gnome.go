@@ -92,6 +92,15 @@ func gnomeReady() bool {
 	return gnome.ready
 }
 
+func gnomeAlive() bool {
+	if gnome == nil {
+		return false
+	}
+	gnome.mu.Lock()
+	defer gnome.mu.Unlock()
+	return gnome.cmd != nil
+}
+
 func gnomeSize() (int, int) {
 	if gnome == nil {
 		return 0, 0

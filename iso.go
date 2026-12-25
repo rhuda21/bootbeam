@@ -23,6 +23,7 @@ type isoEntry struct {
 	ext   uint32 // first sector (ISO9660)
 	size  int64  // ISO9660 size
 	dir   bool
+	host  string   // folder images: the file or folder on this computer
 	u     *udfNode // set for entries that come from the UDF tree
 	usize int64    // UDF size
 }
@@ -43,6 +44,7 @@ type fileReader interface {
 
 type isoFS struct {
 	f       *os.File
+	root    string // folder images: the folder itself (f is nil)
 	Label   string
 	rootExt uint32
 	rootLen uint32
@@ -54,6 +56,9 @@ type isoFS struct {
 }
 
 func openISO(path string) (*isoFS, error) {
+	if st, err := os.Stat(path); err == nil && st.IsDir() {
+		return openDirTree(path)
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -173,6 +178,9 @@ func (i *isoFS) readDir(ext, ln uint32) []isoEntry {
 // lookup finds a file by path (case-insensitive). The ISO9660 tree is tried
 // first; the UDF tree (Windows media) is the fallback.
 func (i *isoFS) lookup(p string) (isoEntry, bool) {
+	if i.root != "" {
+		return i.lookupDir(p)
+	}
 	if strings.EqualFold(strings.Trim(p, "/"), nixImageName) {
 		return i.rawImageEntry(), true
 	}
@@ -209,6 +217,12 @@ func (i *isoFS) lookupISO(p string) (isoEntry, bool) {
 }
 
 func (i *isoFS) reader(e isoEntry) (fileReader, error) {
+	if i.root != "" {
+		if e.host == "" || e.dir {
+			return nil, errors.New("not a file")
+		}
+		return &hostFile{path: e.host, size: e.size}, nil
+	}
 	if e.u != nil {
 		if i.udf == nil {
 			return nil, errors.New("no UDF tree")
@@ -242,7 +256,9 @@ func (i *isoFS) list(dir string) []string {
 		return nil
 	}
 	var kids []isoEntry
-	if e.u != nil {
+	if i.root != "" {
+		kids = dirChildren(e)
+	} else if e.u != nil {
 		kids = i.udf.readDir(e.u.lbn)
 	} else {
 		kids = i.readDir(e.ext, uint32(e.size))
@@ -272,6 +288,7 @@ type Recipe struct {
 	// only the root filesystem image over HTTP.
 	ArchHook bool   // mount over NFS or fetch only airootfs.sfs over HTTP
 	SuseNFS  bool   // openSUSE Live: Bootbeam's initrd layer mounts the NFS export in place of the RAM download
+	DebLoop  bool   // Debian installer DVD: helper reads ISO blocks over HTTP as /dev/nbd0 (installer kernel has no NFS client)
 	NixLoop  bool   // NixOS: Bootbeam's initrd layer attaches the ISO from the NFS export as a disk
 	UseNFS   bool   // preferred network transport when the recipe offers NFS
 	HookArgs string // kernel arguments when the hook is on
@@ -836,7 +853,19 @@ func detect(i *isoFS, fallback string) (string, Recipe) {
 		}
 		return name, rc
 
-	case has("install.amd/vmlinuz") || has("install/vmlinuz"):
+	case has("install.amd/vmlinuz") || has("install/vmlinuz") || has("install.386/vmlinuz") || has("install.a64/vmlinuz"):
+		if di, ok := findDebianDVD(i); ok {
+			if di.arch != "amd64" {
+				return name, Recipe{Distro: "Debian installer", Mode: "none",
+					Note: "Debian installer discs are supported for amd64 only."}
+			}
+			rc := mk("Debian installer", di.kernel, []string{di.initrd}, "", debDVDNote)
+			if rc.Mode == "linux" {
+				rc.DebLoop = true
+				rc.Args = debLoopArgs
+			}
+			return name, rc
+		}
 		return name, Recipe{Distro: "Debian installer", Mode: "none",
 			Note: "Debian installer ISOs can't be network-booted directly. Use a Debian Live ISO instead."}
 	case has("i386/txtsetup.sif") || has("amd64/txtsetup.sif"):
