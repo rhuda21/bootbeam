@@ -93,17 +93,44 @@ func openISO(path string) (*isoFS, error) {
 	return iso, nil
 }
 
-func rrName(rec []byte, su int) string {
+// rrName reads the Rock Ridge name of a directory record whose system use area
+// starts at su, or returns "". A record holds at most 255 bytes, so the rest of
+// a long name is in a continuation area elsewhere on the disc (a CE entry).
+func (i *isoFS) rrName(rec []byte, su int) string {
 	var name []byte
-	for su+4 <= len(rec) {
-		l := int(rec[su+2])
-		if l < 4 || su+l > len(rec) {
+	if su > len(rec) {
+		return ""
+	}
+	area := rec[su:]
+	for hops := 0; hops < 8; hops++ { // bounded: a damaged disc could loop
+		var next []byte
+		for len(area) >= 4 {
+			l := int(area[2])
+			if l < 4 || l > len(area) {
+				break
+			}
+			e := area[:l]
+			area = area[l:]
+			switch {
+			case e[0] == 'N' && e[1] == 'M' && l > 5 && e[4]&0x6 == 0:
+				name = append(name, e[5:]...)
+			case e[0] == 'C' && e[1] == 'E' && l >= 28:
+				block := binary.LittleEndian.Uint32(e[4:])
+				off := binary.LittleEndian.Uint32(e[12:])
+				n := binary.LittleEndian.Uint32(e[20:])
+				if off >= isoSector || n == 0 || n > isoSector {
+					continue
+				}
+				buf := make([]byte, n)
+				if _, err := i.f.ReadAt(buf, int64(block)*isoSector+int64(off)); err == nil {
+					next = buf
+				}
+			}
+		}
+		if next == nil {
 			break
 		}
-		if rec[su] == 'N' && rec[su+1] == 'M' && rec[su+4]&0x6 == 0 && l > 5 {
-			name = append(name, rec[su+5:su+l]...)
-		}
-		su += l
+		area = next
 	}
 	return string(name)
 }
@@ -147,7 +174,7 @@ func (i *isoFS) readDir(ext, ln uint32) []isoEntry {
 		if idLen%2 == 0 {
 			su++
 		}
-		name := rrName(rec, su)
+		name := i.rrName(rec, su)
 		if name == "" {
 			name = string(id)
 			if k := strings.IndexByte(name, ';'); k >= 0 {
@@ -289,7 +316,8 @@ type Recipe struct {
 	ArchHook bool   // mount over NFS or fetch only airootfs.sfs over HTTP
 	SuseNFS  bool   // openSUSE Live: Bootbeam's initrd layer mounts the NFS export in place of the RAM download
 	DebLoop  bool   // Debian installer DVD: helper reads ISO blocks over HTTP as /dev/nbd0 (installer kernel has no NFS client)
-	NixLoop  bool   // NixOS: Bootbeam's initrd layer attaches the ISO from the NFS export as a disk
+	NixLoop  bool   // NixOS, MX Linux, antiX and Puppy: Bootbeam's initrd layer attaches the ISO from the NFS export as a disk
+	PVE      bool   // Proxmox VE: converted initrd, with the ISO as /proxmox.iso from the NFS export or as a second initrd
 	UseNFS   bool   // preferred network transport when the recipe offers NFS
 	HookArgs string // kernel arguments when the hook is on
 	// SMBArgs is the command line for reading the live system from Bootbeam's
@@ -343,7 +371,7 @@ const casperNFSArgs = "boot=casper netboot=nfs nfsroot={NFSHOST}:{NFSEXPORT} ip=
 // were added before the network-share boot existed.
 const casperHookArgs = "boot=casper live-media=/dev/loop7 live-media-timeout=3600 ip=dhcp bootbeam.iso={ISO} rdinit=/bootbeam-init ---"
 
-const casperNote = "Uses NFS by default; you can switch to SMB per image. The live system is read from the network instead of copying the ISO into RAM. Ubuntu / Mint."
+const casperNote = "Uses NFS by default; you can switch to SMB per image. The live system is read from the network instead of copying the ISO into RAM."
 
 // casperHookNote is the note for releases that casper's netboot=cifs does not
 // support (before Ubuntu 20.04 / Mint 20).
@@ -353,10 +381,14 @@ const casperHookNote = "Older release. Uses NFS by default; select Copy ISO into
 // read-only NFS export. live-boot reads nfsroot= and mounts it with the kernel's
 // NFS client, then loop-mounts live/filesystem.squashfs from there, so the
 // squashfs is never copied into RAM.
-const liveNFSArgs = "boot=live components netboot=nfs nfsroot={NFSHOST}:{NFSEXPORT} ip=dhcp"
+//
+// Do not add ip=dhcp: live-boot uses DHCP by itself, and reads ip= as a static
+// address (interface:address:netmask...). Clonezilla and GParted Live then look
+// for a network card called "dhcp" and never get an address.
+const liveNFSArgs = "boot=live components netboot=nfs nfsroot={NFSHOST}:{NFSEXPORT}"
 
 // liveNFSNote is what the page shows for live-boot images.
-const liveNFSNote = "Boots straight from Bootbeam's read-only NFS share, so the ISO is not copied into RAM. If the NFS share is off, the squashfs is downloaded into RAM instead. Debian live-boot systems (Debian Live, Kali, Bunsenlabs, MX)."
+const liveNFSNote = "Boots straight from Bootbeam's read-only NFS share, so the ISO is not copied into RAM. If the NFS share is off, the squashfs is downloaded into RAM instead."
 
 // openSUSELiveArgs: kiwi-live downloads the ISO with one curl call as soon as
 // its RAM disk appears, and nothing in the kiwi hooks asks dracut to bring the
@@ -372,6 +404,57 @@ const openSUSELiveArgs = "root=live:{ISO} rd.neednet=1 ip=dhcp ramdisk_size=4194
 // openSUSELiveNote explains the one thing people trip over: the whole ISO is
 // copied into RAM.
 const openSUSELiveNote = "With the NFS share on, openSUSE reads its live system from Bootbeam over NFS, so the ISO is not copied into RAM (Bootbeam adds a small initrd layer for this). With the NFS share off, the whole ISO is downloaded into RAM over HTTP, so give the computer at least 4 GB of memory. Experimental."
+
+// Proxmox VE PXE boot. The ISO's own initrd (/boot/initrd.img, zstd compressed)
+// looks for /proxmox.iso inside the initramfs, or for a matching CD-ROM, and
+// mounts it to get pve-base.squashfs and pve-installer.squashfs. The documented
+// PXE boot therefore hands the kernel the initrd plus the whole ISO as a second
+// initrd named proxmox.iso (iPXE puts named initrds into a cpio archive). iPXE
+// cannot pass the zstd-compressed initrd together with that extra archive, so
+// Bootbeam serves it recompressed as gzip. This is the same layout the
+// proxmox-auto-install-assistant --pxe output uses.
+//
+// The kernel limits the initramfs to half of the memory that is free early in
+// boot. That is too little for the ISO on UEFI computers with 6 GB, and for the
+// initrd alone with 2 GB; initramfs_options lifts it (older kernels ignore it).
+const pveKernelArgs = "ramdisk_size=16777216 rw quiet splash=silent initrd=initrd.img " + pveInitramfsSize
+
+const pveInitramfsSize = "initramfs_options=size=100%"
+
+// pveNFSArgs starts Bootbeam's initrd layer (hook/bootbeam-pve-init) instead of
+// the installer's /init. It mounts the NFS export and links the ISO file on it
+// to /proxmox.iso, so the ISO is read on demand and not copied into RAM.
+const pveNFSArgs = pveKernelArgs + " " + nixNFSArgs + " rdinit=/bootbeam-pve-init"
+
+const proxmoxNote = "With the NFS share on, the Proxmox VE installer reads its ISO from Bootbeam over NFS, so the ISO is not copied into RAM (Bootbeam adds a small initrd layer for this). With the NFS share off, the whole ISO is loaded into RAM, so give the computer at least 6 GB of memory (8 GB with UEFI). BIOS and UEFI without Secure Boot."
+
+// proxmoxCDInfo parses the shell-style /cd-info file on Proxmox VE media.
+func proxmoxCDInfo(i *isoFS) map[string]string {
+	out := map[string]string{}
+	for _, line := range strings.Split(i.readFile(".cd-info", 4096), "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok {
+			continue
+		}
+		v = strings.TrimSpace(v)
+		if len(v) >= 2 && (v[0] == '\'' && v[len(v)-1] == '\'' || v[0] == '"' && v[len(v)-1] == '"') {
+			v = v[1 : len(v)-1]
+		}
+		out[strings.TrimSpace(k)] = v
+	}
+	return out
+}
+
+// isProxmoxVE recognises the Proxmox VE installer ISO from its squashfs
+// images and kernel/initrd paths.
+func isProxmoxVE(i *isoFS) bool {
+	for _, p := range []string{"pve-installer.squashfs", "pve-base.squashfs", "boot/linux26", "boot/initrd.img"} {
+		if e, ok := i.lookup(p); !ok || e.dir {
+			return false
+		}
+	}
+	return true
+}
 
 // isOpenSUSELive recognises an openSUSE live ISO by its volume label, for
 // example "openSUSE_Tumbleweed_KDE_Live": the DVD and network installers share
@@ -390,7 +473,46 @@ func isOpenSUSELive(i *isoFS) bool {
 // loop-mounts squashfs.img straight from it, so nothing is copied into RAM.
 const fedoraNFSArgs = "root=live:nfs://{NFSHOST}:{NFSEXPORT}/LiveOS/squashfs.img rd.live.image ip=dhcp"
 
-const fedoraNFSNote = "Boots straight from Bootbeam's read-only NFS share, so the squashfs is not copied into RAM. If the NFS share is off, the ISO is downloaded into RAM instead. Fedora Live."
+const fedoraNFSNote = "Boots straight from Bootbeam's read-only NFS share, so the squashfs is not copied into RAM. If the NFS share is off, the ISO is downloaded into RAM instead."
+
+// suseInstallerDistro marks the full openSUSE installation media (Tumbleweed
+// and Leap 15 DVDs). They start linuxrc and YaST, not KIWI's live system.
+const suseInstallerDistro = "openSUSE installer"
+
+// linuxrc brings up the network itself for a network install= address, and
+// reads both its installation system and the packages from there
+// (https://en.opensuse.org/SDB:Linuxrc). Its initrd has the network drivers and
+// the NFS client, so Bootbeam adds no initrd layer.
+const (
+	suseInstallerArgs    = "install={FILES} splash=silent"
+	suseInstallerNFSArgs = "install=nfs://{NFSHOST}{NFSEXPORT} splash=silent"
+)
+
+const suseInstallerNote = "Starts the openSUSE installer (YaST) and installs the packages from this ISO: over Bootbeam's read-only NFS share, or over HTTP when the share is off. The ISO is never downloaded as a whole."
+
+// isSUSEInstaller recognises installation media that carry both the YaST
+// installation system and a package repository.
+func isSUSEInstaller(i *isoFS) bool {
+	for _, p := range []string{"boot/x86_64/loader/linux", "boot/x86_64/loader/initrd", "boot/x86_64/root", "boot/x86_64/common", "repodata"} {
+		if _, ok := i.lookup(p); !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// suseInstallerName reads the product name from .treeinfo, for example
+// "openSUSE Tumbleweed", or returns "" when it is not there.
+func suseInstallerName(i *isoFS) string {
+	for _, l := range strings.Split(i.readFile(".treeinfo", 4096), "\n") {
+		if k, v, ok := strings.Cut(l, "="); ok && strings.TrimSpace(k) == "name" {
+			if v = strings.TrimSpace(v); v != "" {
+				return v + " installer"
+			}
+		}
+	}
+	return ""
+}
 
 // anacondaNFSArgs boots an Anaconda-based installer (Fedora, RHEL family,
 // Silverblue and other ostree installers) straight from Bootbeam's read-only
@@ -399,7 +521,7 @@ const fedoraNFSNote = "Boots straight from Bootbeam's read-only NFS share, so th
 // read the install source from there without copying them into RAM.
 const anacondaNFSArgs = "inst.repo=nfs:{NFSHOST}:{NFSEXPORT} ip=dhcp"
 
-const anacondaNFSNote = "Boots the installer straight from Bootbeam's read-only NFS share, so the stage2 image is not copied into RAM. If the NFS share is off, the installer reads from the ISO over HTTP. Fedora / RHEL family installers."
+const anacondaNFSNote = "Boots the installer straight from Bootbeam's read-only NFS share, so the stage2 image is not copied into RAM. If the NFS share is off, the installer reads from the ISO over HTTP."
 
 // archBangNFSArgs boots ArchBang from Bootbeam's read-only NFS export through
 // the initrd hook in hook/archbang-nfs. ArchBang's initramfs only has the
@@ -420,7 +542,7 @@ const archBangNote = "Boots straight from Bootbeam's read-only NFS share, so not
 // ArchBang, whose initramfs lacks the archiso PXE hooks). archiso mounts the
 // export and loop-mounts airootfs.sfs or airootfs.erofs without copying it;
 // copytoram=n disables its automatic copy-to-RAM decision.
-const archLinuxNote = "Boots straight from Bootbeam's read-only NFS share when it is running, so only the root filesystem image is read over the network. If the NFS share is off, the root filesystem image is downloaded over HTTP into RAM. Arch Linux and archiso-based live images."
+const archLinuxNote = "Boots straight from Bootbeam's read-only NFS share when it is running, so only the root filesystem image is read over the network. If the NFS share is off, the root filesystem image is downloaded over HTTP into RAM."
 
 // ip= names the card because the ipconfig in the archiso/Miso initramfs only
 // gets a DHCP answer when told which card to use (see misoNFSArgs).
@@ -437,7 +559,7 @@ const archLinuxNFSArgs = "archisobasedir={BASEDIR} archiso_nfs_srv={NFSHOST}:{NF
 // ipconfig only gets a DHCP answer when it is told which card to use (plain
 // ip=dhcp ends in "No such device" and a 20 second timeout), and with
 // net.ifnames=0 the first card is always eth0.
-const misoNote = "Boots straight from Bootbeam's read-only NFS share when it is running, so the live filesystems are not copied into RAM. If the NFS share is off, they are downloaded over HTTP into RAM. Manjaro and other Miso-based Arch live images."
+const misoNote = "Boots straight from Bootbeam's read-only NFS share when it is running, so the live filesystems are not copied into RAM. If the NFS share is off, they are downloaded over HTTP into RAM."
 
 const misoHTTPArgs = "misobasedir={BASEDIR} arch={ARCH} miso_http_srv={FILES} ip=:::::eth0:dhcp net.ifnames=0"
 
@@ -722,6 +844,54 @@ func detect(i *isoFS, fallback string) (string, Recipe) {
 		}
 		return name, rc
 
+	case isProxmoxVE(i):
+		info := proxmoxCDInfo(i)
+		product, release, arch := info["PRODUCTLONG"], info["RELEASE"], info["ARCH"]
+		if product == "" {
+			product = "Proxmox VE"
+		}
+		name = product
+		if release != "" {
+			name += " " + release
+		}
+		if arch != "" && arch != "amd64" {
+			return name, Recipe{Distro: "Proxmox VE", Mode: "none", Note: "Proxmox VE installer media are supported for amd64 only."}
+		}
+		return name, Recipe{
+			Distro: "Proxmox VE", Mode: "linux", Kernel: "boot/linux26",
+			Initrds: []string{"boot/initrd.img"}, Args: pveKernelArgs,
+			PVE: true, NFSArgs: pveNFSArgs, UseNFS: true, Note: proxmoxNote,
+		}
+
+	case has(mxLinux) && has(mxKernel):
+		if n := mxName(i); n != "" {
+			name = n
+		}
+		args := mxArgs(i.readFile("boot/grub/grub.cfg", 1<<20))
+		rc := mk(mxDistro, mxKernel, []string{pick(mxInitrd)}, args, mxNote)
+		if rc.Mode == "linux" {
+			rc.NixLoop = true
+			rc.NFSArgs = args + " " + nixNFSArgs
+			rc.UseNFS = true
+		}
+		return name, rc
+
+	case has(slaxKernel) && has(slaxInitrd):
+		return "Slax", mk(slaxDistro, slaxKernel, []string{slaxInitrd}, slaxArgs, slaxNote)
+
+	case has("vmlinuz") && has("initrd.gz") && puppyFile(i, puppySFS) != "":
+		if n := puppyName(i); n != "" {
+			name = n
+		}
+		if puppyFile(i, puppyDrivers) == "" {
+			return name, Recipe{Distro: puppyDistro, Mode: "none", Note: "This Puppy Linux ISO has no driver file (zdrv_*.sfs), so Bootbeam cannot give it a network connection."}
+		}
+		rc := mk(puppyDistro, "vmlinuz", []string{pick("ucode.cpio"), "initrd.gz"}, puppyArgs, puppyNote)
+		rc.NixLoop = true
+		rc.NFSArgs = puppyArgs + " " + nixNFSArgs + " bootbeam.dns=${net0/dns}"
+		rc.UseNFS = true
+		return name, rc
+
 	case has("casper/vmlinuz"):
 		rc := mk("Ubuntu / Mint", "casper/vmlinuz",
 			[]string{pick("casper/initrd", "casper/initrd.lz", "casper/initrd.gz")},
@@ -747,7 +917,7 @@ func detect(i *isoFS, fallback string) (string, Recipe) {
 	case has("live/filesystem.squashfs"):
 		rc := mk("Debian Live / Kali", prefix("live", "vmlinuz"),
 			[]string{prefix("live", "initrd")},
-			"boot=live components fetch={FILES}live/filesystem.squashfs ip=dhcp",
+			"boot=live components fetch={FILES}live/filesystem.squashfs",
 			liveNFSNote)
 		// live-boot can read the live system over NFS (it has the kernel's NFS
 		// client and klibc's nfsmount), but not over SMB: its initrd ships no
@@ -774,6 +944,18 @@ func detect(i *isoFS, fallback string) (string, Recipe) {
 			rc.NFSArgs = openSUSENFSArgs
 			rc.UseNFS = true
 		}
+		return name, rc
+
+	case isSUSEInstaller(i):
+		if n := suseInstallerName(i); n != "" {
+			name = n
+		}
+		rc := mk(suseInstallerDistro, "boot/x86_64/loader/linux",
+			[]string{"boot/x86_64/loader/initrd"},
+			suseInstallerArgs,
+			suseInstallerNote)
+		rc.NFSArgs = suseInstallerNFSArgs
+		rc.UseNFS = true
 		return name, rc
 
 	case isAlpine(i):

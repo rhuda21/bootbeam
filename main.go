@@ -19,6 +19,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -73,8 +74,11 @@ type Image struct {
 	// LoadRAM, for an unrecognized image booted directly (Mode sanboot):
 	// download the whole ISO into RAM and start it with Syslinux memdisk
 	// instead of attaching it as a virtual disc. BIOS only.
-	LoadRAM bool      `json:"loadRam,omitempty"`
-	Wim     []wimFile `json:"wim,omitempty"`
+	LoadRAM bool `json:"loadRam,omitempty"`
+	// NoRAMCopy, for Puppy Linux: do not let it copy its files into RAM, which
+	// it does by itself when there is enough memory.
+	NoRAMCopy bool      `json:"noRamCopy,omitempty"`
+	Wim       []wimFile `json:"wim,omitempty"`
 	// PEImage names the Windows installer image whose Windows PE runs Setup
 	// for a Windows 2000/2003/XP (winnt32) image. Empty picks the best
 	// installed Windows PE of the same architecture (Windows 7 first).
@@ -105,6 +109,7 @@ type Image struct {
 	SuseNFS  bool     `json:"suseNfs,omitempty"`
 	NixLoop  bool     `json:"nixLoop,omitempty"`
 	DebLoop  bool     `json:"debLoop,omitempty"`
+	PVE      bool     `json:"pve,omitempty"`
 	HookArgs string   `json:"hookArgs,omitempty"`
 	Kernel   string   `json:"kernel"`
 	Initrds  []string `json:"initrds"`
@@ -116,11 +121,14 @@ type Image struct {
 	// NFSArgs is the alternate NFS boot recipe. Debian live-boot uses it
 	// automatically; Casper images expose it as an explicit per-image choice.
 	// Tokens: {NFSHOST}, {NFSEXPORT}.
-	NFSArgs      string    `json:"nfsArgs,omitempty"`
-	UseNFS       bool      `json:"useNfs,omitempty"`       // explicit NFS choice for images with multiple network transports
-	NFSChoiceSet bool      `json:"nfsChoiceSet,omitempty"` // preserves explicit SMB choices across startup migration
-	Note         string    `json:"note"`
-	Added        time.Time `json:"added"`
+	NFSArgs      string `json:"nfsArgs,omitempty"`
+	UseNFS       bool   `json:"useNfs,omitempty"`       // explicit NFS choice for images with multiple network transports
+	NFSChoiceSet bool   `json:"nfsChoiceSet,omitempty"` // preserves explicit SMB choices across startup migration
+	// AutoName is the name Bootbeam detected, kept only while the user has
+	// given the image another Name.
+	AutoName string    `json:"autoName,omitempty"`
+	Note     string    `json:"note"`
+	Added    time.Time `json:"added"`
 	// Unattend is the answer file Bootbeam writes for an automatic Windows
 	// install. Only wimboot images use it.
 	Unattend *Unattend `json:"unattend,omitempty"`
@@ -229,6 +237,7 @@ type App struct {
 	mu       sync.Mutex // guards everything below except nb
 	dir      string
 	st       state
+	pveMu    sync.Mutex // one Proxmox initrd conversion at a time
 	httpPort string
 	// httpAddr is the address passed with -http, kept so the status page can
 	// say whether the page is reachable only on this computer or on the LAN.
@@ -300,6 +309,24 @@ type App struct {
 	shutdown     chan struct{}
 	shutdownOnce sync.Once
 	shutdownDone chan struct{}
+}
+
+// Notes used to end with the system family. The dashboard adds it now, with the
+// same label as the Variant column.
+var noteFamilies = []string{
+	" Ubuntu / Mint.",
+	" Debian live-boot systems (Debian Live, Kali, Bunsenlabs, MX).",
+	" Fedora Live.",
+	" Fedora / RHEL family installers.",
+	" Arch Linux and archiso-based live images.",
+	" Manjaro and other Miso-based Arch live images.",
+}
+
+func trimNoteFamily(note string) string {
+	for _, f := range noteFamilies {
+		note = strings.TrimSuffix(note, f)
+	}
+	return note
 }
 
 // wimbootNote is the description stored for a Windows ISO that boots WinPE.
@@ -440,6 +467,14 @@ func newApp(dir, port string) (*App, error) {
 	// the initramfs hook (rdinit=/bootbeam-init) and its bootbeam.* arguments, and
 	// the renamed hook reads bootbeam.*, so rewrite them once on load.
 	for _, im := range a.st.Images {
+		if im.Distro == slaxDistro && im.Note != slaxNote {
+			im.Note = slaxNote // it said that these network cards do not work
+			changed = true
+		}
+		if n := trimNoteFamily(im.Note); n != im.Note {
+			im.Note = n
+			changed = true
+		}
 		for _, p := range []*string{&im.Args, &im.NFSArgs, &im.SMBArgs, &im.HookArgs, &im.Note} {
 			if n := renameLegacy(*p); n != *p {
 				*p = n
@@ -578,6 +613,21 @@ func newApp(dir, port string) (*App, error) {
 			}
 		}
 	}
+	// live-boot images saved with ip=dhcp, which it takes for a static address
+	// (see liveNFSArgs).
+	for _, im := range a.st.Images {
+		if im.Mode != "linux" {
+			continue
+		}
+		for _, p := range []*string{&im.Args, &im.NFSArgs} {
+			fields := strings.Fields(*p)
+			if !slices.Contains(fields, "boot=live") || !slices.Contains(fields, "ip=dhcp") {
+				continue
+			}
+			*p = strings.Join(slices.DeleteFunc(fields, func(f string) bool { return f == "ip=dhcp" }), " ")
+			changed = true
+		}
+	}
 	// openSUSE live images imported before the network was requested
 	// (rd.neednet=1) keep the old arguments, so replace them once.
 	for _, im := range a.st.Images {
@@ -623,15 +673,15 @@ func newApp(dir, port string) (*App, error) {
 			continue
 		}
 		base := imageBase(im)
-		if !looksAutoName(im.Name) && im.Name != base {
+		if det := im.detectedName(); !looksAutoName(det) && det != base {
 			continue
 		}
 		iso, err := openISO(im.Path)
 		if err != nil {
 			continue
 		}
-		if n := windowsName(iso); n != "" && n != im.Name {
-			im.Name = n
+		if n := windowsName(iso); n != "" && n != im.detectedName() {
+			im.setDetectedName(n)
 			changed = true
 		}
 		iso.close()
@@ -673,8 +723,8 @@ func newApp(dir, port string) (*App, error) {
 		im.Distro = "Windows 2000 / XP / 2003"
 		im.Arch = arch
 		im.Note = rc.Note
-		if name != "" && name != im.Name {
-			im.Name = name
+		if name != "" {
+			im.setDetectedName(name)
 		}
 		changed = true
 	}
@@ -695,7 +745,9 @@ func newApp(dir, port string) (*App, error) {
 		if rc.Mode != "linux" {
 			continue
 		}
-		if im.Name == "" {
+		// The disc label was the best name so far; use the real one now,
+		// unless the user has renamed the image.
+		if im.Name == "" || (im.AutoName == "" && im.Name == strings.TrimSpace(iso.Label)) {
 			im.Name = name
 		}
 		im.Distro = rc.Distro
@@ -710,6 +762,7 @@ func newApp(dir, port string) (*App, error) {
 		im.SuseNFS = rc.SuseNFS
 		im.NixLoop = rc.NixLoop
 		im.DebLoop = rc.DebLoop
+		im.PVE = rc.PVE
 		im.HookArgs = rc.HookArgs
 		im.Args = rc.Args
 		im.SMBArgs = rc.SMBArgs
@@ -717,6 +770,21 @@ func newApp(dir, port string) (*App, error) {
 		im.UseNFS = rc.UseNFS
 		im.NFSChoiceSet = true
 		im.Note = rc.Note
+		changed = true
+	}
+	// Proxmox VE images saved before the recipe had NFS arguments were never
+	// listed as NFS exports.
+	for _, im := range a.st.Images {
+		if !im.PVE || im.Mode != "linux" || im.NFSArgs != "" {
+			continue
+		}
+		im.Args = pveKernelArgs
+		im.NFSArgs = pveNFSArgs
+		im.Note = proxmoxNote
+		if !im.NFSChoiceSet {
+			im.UseNFS = true
+			im.NFSChoiceSet = true
+		}
 		changed = true
 	}
 	if a.st.Config.Token == "" {

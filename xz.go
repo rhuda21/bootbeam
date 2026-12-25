@@ -1,15 +1,17 @@
 package main
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 )
 
 // A small .xz reader. Debian's installer packages (.udeb) keep their files in
 // data.tar.xz, and Go's standard library has no xz decoder. This reads the
-// container (one stream, any number of blocks) and the LZMA2 filter, which is
-// the only one dpkg and xz use by default. Checksums are not verified: the
-// packages come from the ISO that is being served.
+// container (one stream, any number of blocks), the LZMA2 filter, which is the
+// only one dpkg and xz use by default, and the x86 filter that SquashFS images
+// often put in front of it for program code. Checksums are not verified: the
+// files come from the ISO that is being served.
 
 var errXZ = errors.New("not a supported .xz file")
 
@@ -67,24 +69,96 @@ func xzDecode(src []byte) (out []byte, err error) {
 				return nil, err
 			}
 		}
-		if flags&0x03 != 0 {
-			return nil, errors.New("xz: more than one filter is not supported")
+		if flags&0x03 > 1 {
+			return nil, errors.New("xz: more than two filters are not supported")
 		}
 		id, err := varint()
 		if err != nil {
 			return nil, err
 		}
+		x86, x86Start := false, uint32(0)
+		if flags&0x03 == 1 {
+			if id != 0x04 {
+				return nil, fmt.Errorf("xz: filter %#x is not supported", id)
+			}
+			x86 = true
+			n, err := varint() // size of its properties: none, or a start offset
+			if err != nil {
+				return nil, err
+			}
+			switch {
+			case n == 4 && hp+4 <= len(h):
+				x86Start = binary.LittleEndian.Uint32(h[hp:])
+				hp += 4
+			case n != 0:
+				return nil, errors.New("xz: bad x86 filter properties")
+			}
+			if id, err = varint(); err != nil {
+				return nil, err
+			}
+		}
 		if id != 0x21 {
 			return nil, fmt.Errorf("xz: filter %#x is not LZMA2", id)
 		}
 		pos += hsize
+		start := len(out)
 		n, err := lzma2Decode(src[pos:], &out)
 		if err != nil {
 			return nil, err
 		}
+		if x86 {
+			x86Decode(out[start:], x86Start)
+		}
 		pos += n
 		pos += (4 - n%4) % 4 // block padding
 		pos += cs
+	}
+}
+
+// x86Decode undoes the x86 filter (BCJ) in place. The filter turned the relative
+// addresses of CALL (E8) and JMP (E9) instructions into absolute ones; pos is
+// the address of b[0].
+func x86Decode(b []byte, pos uint32) {
+	allowed := [8]bool{true, true, true, false, true, false, false, false}
+	bitNum := [8]uint{0, 1, 2, 2, 3, 3, 3, 3}
+	msb := func(c byte) bool { return c == 0 || c == 0xff }
+	prev, mask := -1, uint32(0)
+	for i := 0; i < len(b)-4; i++ {
+		if b[i]&0xfe != 0xe8 {
+			continue
+		}
+		if d := i - prev; d > 3 {
+			mask = 0
+		} else {
+			mask = mask << uint(d-1) & 7
+			if mask != 0 && (!allowed[mask] || msb(b[i+4-int(bitNum[mask])])) {
+				prev = i
+				mask = mask<<1 | 1
+				continue
+			}
+		}
+		prev = i
+		if !msb(b[i+4]) {
+			mask = mask<<1 | 1
+			continue
+		}
+		src := binary.LittleEndian.Uint32(b[i+1:])
+		var dst uint32
+		for {
+			dst = src - (pos + uint32(i) + 5)
+			if mask == 0 {
+				break
+			}
+			j := bitNum[mask] * 8
+			if !msb(byte(dst >> (24 - j))) {
+				break
+			}
+			src = dst ^ (1<<(32-j) - 1)
+		}
+		dst &= 0x01ffffff
+		dst |= -(dst & 0x01000000)
+		binary.LittleEndian.PutUint32(b[i+1:], dst)
+		i += 4
 	}
 }
 
@@ -95,6 +169,7 @@ type lzmaState struct {
 	probs      lzmaProbs
 	state      int
 	rep        [4]uint32
+	base       int // where the dictionary starts in the output
 
 	src  []byte
 	sp   int
@@ -258,6 +333,9 @@ func lzma2Decode(src []byte, out *[]byte) (int, error) {
 		if c == 0 {
 			return s.sp, nil
 		}
+		if c == 1 || c >= 0xe0 { // starts afresh: nothing before this counts
+			s.base = len(*out)
+		}
 		if c < 0x80 { // stored chunk
 			if c > 2 {
 				return 0, errors.New("xz: bad LZMA2 control byte")
@@ -324,19 +402,19 @@ func (s *lzmaState) chunk(out *[]byte, unpacked int) error {
 		if s.err != nil {
 			return s.err
 		}
-		pos := uint32(len(buf))
+		pos := uint32(len(buf) - s.base)
 		posState := pos & pbMask
 		st := s.state
 		if s.bit(&p.isMatch[st<<4+int(posState)]) == 0 {
 			var prev uint32
-			if len(buf) > 0 {
+			if len(buf) > s.base {
 				prev = uint32(buf[len(buf)-1])
 			}
 			base := 0x300 * (((pos & lpMask) << s.lc) + (prev >> (8 - s.lc)))
 			lit := p.literal[base : base+0x300]
 			sym := uint32(1)
 			if st >= 7 {
-				if int(s.rep[0]) >= len(buf) {
+				if int(s.rep[0]) >= len(buf)-s.base {
 					return errors.New("xz: bad distance")
 				}
 				mb := uint32(buf[len(buf)-int(s.rep[0])-1])
@@ -402,7 +480,7 @@ func (s *lzmaState) chunk(out *[]byte, unpacked int) error {
 		} else {
 			if s.bit(&p.isRepG0[st]) == 0 {
 				if s.bit(&p.isRep0Long[st<<4+int(posState)]) == 0 { // short rep: one byte
-					if int(s.rep[0]) >= len(buf) {
+					if int(s.rep[0]) >= len(buf)-s.base {
 						return errors.New("xz: bad distance")
 					}
 					buf = append(buf, buf[len(buf)-int(s.rep[0])-1])
@@ -436,7 +514,7 @@ func (s *lzmaState) chunk(out *[]byte, unpacked int) error {
 				s.state = 11
 			}
 		}
-		if int(s.rep[0]) >= len(buf) {
+		if int(s.rep[0]) >= len(buf)-s.base {
 			return errors.New("xz: bad distance")
 		}
 		if len(buf)+n > limit {

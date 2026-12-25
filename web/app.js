@@ -159,9 +159,22 @@ function phaseOf(name) {
 }
 const PHASES = ['Menu', 'Loading', 'Booting', 'Running'];
 
+const SUSE_INSTALLER = 'openSUSE installer';
+// Distros without an automatic install (noLinuxAuto on the server).
+const NO_AUTO = [SUSE_INSTALLER, 'MX Linux / antiX', 'Slax', 'Puppy Linux'];
+
 // Where does an image read its files from right now?
 function transport(im) {
   if (im.mode === 'none') return { kind: 'none', label: 'Not supported', detail: 'Bootbeam could not find a way to boot this ISO.' };
+  if (im.pve) {
+    if (im.useNfs && status.nfs) {
+      return { kind: 'nfs', label: 'Bootbeam NFS share', detail: serverIP() + ':/' + im.id };
+    }
+    return { kind: 'ram', label: 'Whole ISO into RAM', detail: 'Bootbeam converts the Proxmox initrd and loads it with the whole ISO into RAM (give the computer at least 6 GB, or 8 GB with UEFI). BIOS and UEFI without Secure Boot.' };
+  }
+  if (im.distro === SUSE_INSTALLER && !status.nfs) return { kind: 'direct', label: 'Files over HTTP', detail: 'The NFS share is not running, so the installer reads its files and packages from the ISO over HTTP.' };
+  if (im.nixLoop && !status.nfs) return { kind: 'nfs-off', label: 'Needs the NFS share', detail: status.running ? 'The NFS share is not running, and this image cannot start without it. See the NFS page.' : 'Turn the server on.' };
+  if (im.distro === 'Slax') return { kind: 'direct', label: 'ISO over HTTP', detail: 'Slax reads the parts of the ISO it needs over HTTP while it runs. Nothing is copied into RAM as a whole.' };
   if (im.debLoop) return { kind: 'direct', label: 'NBD network disk (over HTTP)', detail: 'The installer reads the ISO on demand over HTTP as a network block device. Nothing is copied into RAM.' };
   if (im.mode === 'sanboot' && im.loadRam) return { kind: 'ram', label: 'Whole ISO into RAM', detail: 'The whole ISO is loaded into RAM and started with Syslinux memdisk (about the ISO size). BIOS only.' };
   if (im.mode === 'sanboot') return { kind: 'direct', label: 'Whole ISO over HTTP', detail: 'The ISO is attached as a virtual disc. Experimental, and slow on big images. If it fails, turn on Load ISO into RAM in Settings.' };
@@ -710,16 +723,51 @@ function imageKind(im) {
   if (im.mode === 'linux') return 'linux';
   return 'other';
 }
+// The system family shown in the Variant column.
+// Shown as "base system (how it boots)". The keys are the server's names, which
+// stay as they are because saved images and the boot code use them.
+const VARIANTS = {
+  'Ubuntu / Mint': 'Ubuntu (casper)',
+  'Debian Live / Kali': 'Debian (live-boot)',
+  'Debian installer': 'Debian (installer)',
+  'Fedora Live': 'Fedora (dracut)',
+  'Fedora / RHEL family installer': 'Fedora (Anaconda)',
+  'openSUSE Live': 'openSUSE (KIWI)',
+  'openSUSE installer': 'openSUSE (YaST)',
+  'Arch Linux': 'Arch (archiso)',
+  'Arch-based live (Miso)': 'Arch (miso)',
+  'ArchBang': 'ArchBang (archiso)',
+  'MX Linux / antiX': 'MX Linux (antiX)',
+  'NixOS': 'NixOS (systemd)',
+  'Alpine Linux': 'Alpine (modloop)',
+  'Puppy Linux': 'Puppy (initrd.gz)',
+  'Slax': 'Slax (Live Kit)',
+  'Proxmox VE': 'Proxmox VE (installer)',
+};
+function imageVariant(im) {
+  const name = im.autoName || im.name || '';
+  if (im.mode === 'wimboot') {
+    const m = /windows (server \d{4}|vista|\d+(?:\.\d+)?)/i.exec(name);
+    return 'Windows ' + (m ? m[1].replace(/^[a-z]/, (c) => c.toUpperCase()) + ' ' : '') + '(wimboot)';
+  }
+  if (im.mode === 'winnt32' || im.mode === 'memdisk') {
+    const m = name.match(/\b(2000|XP|2003)\b/gi) || [];
+    return 'Windows ' + (m.length === 1 ? m[0].toUpperCase() + ' ' : '') + '(winnt32)';
+  }
+  // openSUSE Leap 16 boots with the Fedora Live recipe.
+  if (im.distro === 'Fedora Live' && /leap/i.test(name)) return 'openSUSE Leap (dracut)';
+  return im.distro && im.distro !== 'Unrecognized' ? VARIANTS[im.distro] || im.distro : '';
+}
 function imageSourceKind(im) {
   const kind = transport(im).kind;
-  return kind === 'smb-off' ? 'smb' : kind;
+  return kind === 'smb-off' ? 'smb' : kind === 'nfs-off' ? 'nfs' : kind;
 }
 const imgF = { type: '', sort: 'menu' };
 const openImages = new Set(); // image cards whose settings are open
 const imageArch = (im) => im.arch === 'x86' || im.arch === 'amd64' || im.arch === 'arm64' ? im.arch : '';
 const imageUsing = (im) => clients.filter((c) => c.image === im.name && clientState(c) !== 'idle').length;
 const imageAuto = (im) => !!((im.unattend && im.unattend.on) || (im.linuxAuto && im.linuxAuto.on));
-const imageNeedsAttention = (im) => im.mode === 'none' || im.mode === 'sanboot' || ['smb-off', 'none'].includes(transport(im).kind)
+const imageNeedsAttention = (im) => im.mode === 'none' || im.mode === 'sanboot' || ['smb-off', 'nfs-off', 'none'].includes(transport(im).kind)
   || !!(status.secureBoot && im.sbOk === false);
 function imgFilterValues() {
   return { q: ($('imgSearch').value || '').trim().toLowerCase(), type: imgF.type, arch: $('imgArch').value, source: $('imgSource').value, state: $('imgState').value };
@@ -735,7 +783,7 @@ function imgMatches(im, f, skipType) {
   if (f.state === 'auto' && !imageAuto(im)) return false;
   if (f.state === 'attention' && !imageNeedsAttention(im)) return false;
   if (!f.q) return true;
-  const text = [im.name, im.distro, KIND[im.mode], im.arch, im.note, im.share, transport(im).label, im.id].filter(Boolean).join(' ').toLowerCase();
+  const text = [im.name, im.distro, imageVariant(im), KIND[im.mode], im.arch, im.note, im.share, transport(im).label, im.id].filter(Boolean).join(' ').toLowerCase();
   return text.includes(f.q);
 }
 function filteredImages() {
@@ -797,7 +845,7 @@ const LINUX_METHOD_LABEL = { autoinstall: 'Ubuntu autoinstall', 'cloud-init': 'c
 function linuxAutoMethod(im) {
   const la = im.linuxAuto || {}, m = (la.method || '').trim().toLowerCase();
   if (m && m !== 'auto') return m;
-  const hint = [im.distro, im.name, im.kernel, im.args].join(' ').toLowerCase();
+  const hint = [im.distro, im.autoName || im.name, im.kernel, im.args].join(' ').toLowerCase();
   if (im.kernel === 'casper/vmlinuz' || hint.includes('ubuntu') || hint.includes('mint')) return 'autoinstall';
   if ((im.args || '').includes('inst.repo=') || (hint.includes('installer') && (hint.includes('fedora') || hint.includes('rhel') || hint.includes('red hat') || hint.includes('centos') || hint.includes('alma') || hint.includes('rocky') || hint.includes('oracle linux')))) return 'kickstart';
   if (hint.includes('debian installer')) return 'preseed';
@@ -806,11 +854,11 @@ function linuxAutoMethod(im) {
 
 function imageCard(im, pos, count, canOrder = true) {
   const win = im.mode === 'wimboot', xp = im.mode === 'winnt32', lin = im.mode === 'linux', setup = win || xp, u = im.unattend || null, la = im.linuxAuto || null, tr = transport(im);
-  const using = imageUsing(im);
+  const using = imageUsing(im), variant = imageVariant(im);
   const isOpen = openImages.has(im.id);
   const modeBadge = im.mode === 'linux' ? null : win ? null : xp ? null : im.mode === 'memdisk' ? ['warn', 'Loads into RAM'] : im.mode === 'sanboot' ? (im.loadRam ? ['warn', 'Loads into RAM'] : ['warn', 'Experimental']) : ['bad', 'Not supported'];
   // With the server off, a missing share is not a fault yet, so it is not red.
-  const trTone = { smb: 'info', nfs: 'info', ram: 'warn', direct: 'warn', 'smb-off': status.running ? 'bad' : '', none: 'bad' }[tr.kind];
+  const trTone = { smb: 'info', nfs: 'info', ram: 'warn', direct: 'warn', 'smb-off': status.running ? 'bad' : '', 'nfs-off': status.running ? 'bad' : '', none: 'bad' }[tr.kind];
   const bitsText = im.arch === 'x86' ? '32-bit' : im.arch === 'amd64' ? '64-bit' : im.arch === 'arm64' ? 'ARM64' : null;
   const handle = h('span', {
     class: 'iconbtn imghandle', draggable: 'true', title: 'Drag to reorder in the boot menu', 'aria-hidden': 'true',
@@ -847,7 +895,7 @@ function imageCard(im, pos, count, canOrder = true) {
       setup ? h('button', { class: 'link', type: 'button', onclick: () => editShare(im) }, im.share ? 'Change share' : 'Use another share') : null));
   }
   if (setup) settings.push(...setRow('Windows PE', pePicker(im, true) || h('span', { class: 'sub' }, 'This image\u2019s own')));
-  if (win || lin) {
+  if (win || (lin && !im.pve && !NO_AUTO.includes(im.distro))) {
     settings.push(...setRow('Automatic install',
       h('button', { class: 'btn sm ' + (autoOn ? 'on' : 'ghost'), type: 'button', onclick: () => openInstall(im) }, autoOn ? 'On, change' : 'Set up'),
       autoText ? h('span', { class: 'sub' }, autoText) : null));
@@ -856,6 +904,7 @@ function imageCard(im, pos, count, canOrder = true) {
   if (setup) opts.push(check('Use drivers', xp ? 'Add the driver folders chosen on the Drivers page to the Windows PE that runs winnt32. They are loaded into Windows PE only, not into the Windows 2000/XP/2003 installation itself.' : 'Add the driver folders chosen on the Drivers page to Windows PE and to the installed Windows.', !!im.drivers, patchBox((c) => ({ drivers: c }), 'Drivers will be used', 'Drivers turned off')));
   if (xp && ((im.arch || 'x86') === 'x86' || im.arch === 'amd64')) opts.push(check('Load the ISO\u2019s own drivers', 'Before Windows PE starts the network, unpack the network and storage drivers included on this Windows 2000/XP/2003 ISO into Windows PE and try them with drvload. The server packs them into a small cabinet that starts with Windows PE, so it works even when Windows PE has no working network driver. They stay in Windows PE only and are not installed into Windows. On 64-bit media, Windows PE loads only signed 64-bit drivers. Experimental.', !!im.xpDrivers, patchBox((c) => ({ xpDrivers: c }), 'ISO drivers will be tried in Windows PE', 'ISO drivers turned off')));
   if (im.mode === 'sanboot' && !im.folder) opts.push(check('Load ISO into RAM', 'Download the whole ISO into RAM and start it with Syslinux memdisk instead of attaching it as a virtual disc. Needs about the ISO size in memory. BIOS only; not available with Secure Boot.', !!im.loadRam, patchBox((c) => ({ loadRam: c }), 'The ISO will be loaded into RAM', 'The ISO will be attached directly')));
+  if (im.distro === 'Puppy Linux') opts.push(check('Copy to RAM', 'With enough memory, Puppy copies its files (about 1 GB) into RAM while it starts, and then runs without the network. Turn this off to start sooner and use less memory; Bootbeam must then stay on while Puppy runs.', !im.noRamCopy, patchBox((c) => ({ noRamCopy: !c }))));
   if (im.hookOk) opts.push(check('Copy ISO into RAM', 'Download the whole ISO into RAM first, instead of reading it over the network share.', !!im.hook && !im.useNfs, patchBox((c) => ({ hook: c }))));
   if (im.kernel === 'casper/vmlinuz' && im.nfsArgs) opts.push(check('Use NFS instead of SMB', 'Read the live system from Bootbeam\u2019s NFS export instead of SMB.', !!im.useNfs, patchBox((c) => ({ useNfs: c }))));
   if (opts.length) settings.push(...setRow('Options', ...opts));
@@ -887,8 +936,9 @@ function imageCard(im, pos, count, canOrder = true) {
         h('button', { class: 'iconbtn imgmove', type: 'button', title: 'Move later in the boot menu', 'aria-label': 'Move ' + im.name + ' later', disabled: pos >= count - 1, onclick: () => moveImage(im.id, 1) }, ico('chev'))) : h('div', { class: 'ordertools' }),
       h('div', { class: 'grow cname' },
         h('div', { class: 'itile ' + (setup ? 'win' : im.mode === 'linux' ? 'lin' : '') }, ico(setup ? 'win' : im.mode === 'linux' ? 'penguin' : 'disc')),
-        h('div', { class: 'nm' }, im.name)),
-      h('div', { class: 'cell', 'data-label': 'Kind' }, KIND[im.mode] || 'Unknown'),
+        h('div', { class: 'nmbox' }, h('div', { class: 'nm' }, im.name), variant ? h('div', { class: 'meta sub nmvariant' }, variant) : null)),
+      h('div', { class: 'cell ckind', 'data-label': 'Kind' }, KIND[im.mode] || 'Unknown'),
+      h('div', { class: 'cell', 'data-label': 'Variant' }, variant || '\u2013'),
       h('div', { class: 'cell', 'data-label': 'Bits' }, bitsText || '\u2013'),
       h('div', { class: 'cell num', 'data-label': 'Size' }, fmtSize(im.size)),
       h('div', { class: 'cell', 'data-label': 'Reads from' }, im.mode !== 'none' ? h('span', { class: 'pill ' + (trTone || ''), title: tr.detail }, tr.label) : '\u2013'),
@@ -906,8 +956,9 @@ function imageCard(im, pos, count, canOrder = true) {
     h('div', { class: 'imgset', id: 'imgset-' + im.id, hidden: !isOpen },
       settings.length ? h('dl', { class: 'setgrid' }, ...settings) : null,
       h('div', { class: 'setfoot' },
-        im.note ? h('p', { class: 'sub imgnote' }, im.note) : h('span'),
-        h('button', { class: 'btn ghost sm danger-text', type: 'button', onclick: () => removeImage(im) }, ico('trash', 'sm'), 'Remove image'))));
+        im.note ? h('p', { class: 'sub imgnote' }, im.note + (variant ? ' ' + variant + '.' : '')) : h('span'),
+        h('div', { class: 'imgact' }, h('button', { class: 'btn ghost sm', type: 'button', onclick: () => editName(im) }, 'Rename'),
+          h('button', { class: 'btn ghost sm danger-text', type: 'button', onclick: () => removeImage(im) }, ico('trash', 'sm'), 'Remove image')))));
   return card;
 }
 
@@ -937,7 +988,7 @@ function pePicker(im, bare) {
   }, optNodes);
   sel.value = im.pe || im.peImage || im.peRec || ordered[0].id;
   const chosen = opts.find((x) => x.id === sel.value);
-  const win7 = opts.find((x) => /windows 7/i.test(x.name || ''));
+  const win7 = opts.find((x) => /windows 7/i.test(x.autoName || x.name || ''));
   let hint = '';
   if (missing || im.peErr) hint = im.peErr || 'The saved Windows PE is no longer installed. Pick another one.';
   else if (chosen && /windows 10|windows 11/i.test(chosen.name || '')) hint = 'Windows 10/11 PE cannot run winnt32. Use a Windows 7 PE.';
@@ -981,7 +1032,7 @@ function renderImages() {
   else if (!shown.length && !uploads.length) rows.push(emptyBox('search', 'No images match these filters', 'Change the search or filters to see the other images.'));
   const list = $('images');
   list.classList.toggle('imglist', shown.length > 0);
-  if (shown.length) rows.unshift(h('div', { class: 'imghead imgrow', 'aria-hidden': 'true' }, h('div'), h('div', {}, 'Name'), h('div', {}, 'Kind'), h('div', {}, 'Bits'), h('div', { class: 'num' }, 'Size'), h('div', {}, 'Reads from'), h('div', {}, 'Status'), h('div')));
+  if (shown.length) rows.unshift(h('div', { class: 'imghead imgrow', 'aria-hidden': 'true' }, h('div'), h('div', {}, 'Name'), h('div', { class: 'ckind' }, 'Kind'), h('div', {}, 'Variant'), h('div', {}, 'Bits'), h('div', { class: 'num' }, 'Size'), h('div', {}, 'Reads from'), h('div', {}, 'Status'), h('div')));
   list.replaceChildren(...rows);
 }
 
@@ -993,6 +1044,26 @@ $('imgClearFilters').addEventListener('click', () => {
   imgF.type = '';
   ['imgArch', 'imgSource', 'imgState'].forEach((id) => { $(id).value = ''; });
   renderImages();
+});
+
+function editName(im) {
+  const detected = im.autoName || im.name;
+  $('renameInput').value = im.name;
+  $('renameInput').placeholder = detected;
+  $('renameHint').textContent = 'Shown here and in the boot menu. Leave empty to use the detected name: ' + detected;
+  $('renameDialog').dataset.id = im.id;
+  $('renameDialog').showModal();
+  $('renameInput').select();
+}
+$('renameCancel').addEventListener('click', () => $('renameDialog').close());
+$('renameForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  try {
+    await patch('/api/images/' + $('renameDialog').dataset.id, { name: $('renameInput').value });
+    toast('Image renamed');
+    $('renameDialog').close();
+  } catch (err) { toast(err.message, true); }
+  refresh();
 });
 
 async function editShare(im) {
@@ -1056,7 +1127,7 @@ function renderSMB() {
   $('smbShareCount').textContent = list.length;
   $('smbShares').replaceChildren(list.length
     ? table('1.3fr 1fr', ['Share', 'Image'], list.map((im) => {
-      const share = im.share || (status.winSMB ? 'Bootbeam-' + im.name : '\\\\' + ip + '\\' + im.id);
+      const share = im.share || (status.winSMB ? 'Bootbeam-' + im.id : '\\\\' + ip + '\\' + im.id);
       return [h('span', { class: 'mono' }, share, im.share ? h('span', { class: 'pill info inl' }, 'external') : null), im.name];
     }))
     : h('p', { class: 'sub' }, st.tone === 'ok' ? 'No image is using a share right now.' : 'No shares are being served.'));

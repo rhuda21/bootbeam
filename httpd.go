@@ -1,6 +1,7 @@
 package main
 
 import (
+	"compress/gzip"
 	"crypto/subtle"
 	"embed"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -17,6 +19,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/klauspost/compress/zstd"
 )
 
 //go:embed web
@@ -32,6 +36,7 @@ func (a *App) routes() http.Handler {
 	mux.HandleFunc("/menu.ipxe", a.hMenu)
 	mux.HandleFunc("/iso/", a.hISO)
 	mux.HandleFunc("/f/", a.hFile)
+	mux.HandleFunc("/pve/", a.hPVEInitrd)
 	mux.HandleFunc("/wimboot", a.hWimboot)
 	mux.HandleFunc("/memdisk", a.hMemdisk)
 	mux.HandleFunc("/menu-bg.png", a.hMenuBackground)
@@ -121,7 +126,7 @@ func bootHTTPPath(p string) bool {
 	case "/boot.ipxe", "/menu.ipxe", "/menu-bg.png", "/wimboot", "/memdisk", "/agent.exe", "/linuxagent":
 		return true
 	}
-	for _, prefix := range []string{"/iso/", "/f/", "/winpe/", "/hook/", "/drivers/", "/auto/"} {
+	for _, prefix := range []string{"/iso/", "/f/", "/pve/", "/winpe/", "/hook/", "/drivers/", "/auto/"} {
 		if strings.HasPrefix(p, prefix) {
 			return true
 		}
@@ -768,7 +773,7 @@ func (a *App) addISO(p string, linked bool) (*Image, error) {
 	img := &Image{
 		ID: randHex(4), Name: name, Path: p, Size: size, Linked: linked, Folder: folder,
 		Distro: rc.Distro, Mode: rc.Mode, Kernel: rc.Kernel, Initrds: rc.Initrds,
-		Wim: rc.Wim, HookOK: rc.HookOK, Hook: rc.Hook, ArchHook: rc.ArchHook, SuseNFS: rc.SuseNFS, NixLoop: rc.NixLoop, DebLoop: rc.DebLoop, HookArgs: rc.HookArgs, Args: rc.Args, SMBArgs: rc.SMBArgs, NFSArgs: rc.NFSArgs, UseNFS: rc.UseNFS, NFSChoiceSet: true, Note: rc.Note, Added: time.Now(),
+		Wim: rc.Wim, HookOK: rc.HookOK, Hook: rc.Hook, ArchHook: rc.ArchHook, SuseNFS: rc.SuseNFS, NixLoop: rc.NixLoop, DebLoop: rc.DebLoop, PVE: rc.PVE, HookArgs: rc.HookArgs, Args: rc.Args, SMBArgs: rc.SMBArgs, NFSArgs: rc.NFSArgs, UseNFS: rc.UseNFS, NFSChoiceSet: true, Note: rc.Note, Added: time.Now(),
 	}
 	if folder {
 		img.HookOK, img.Hook = false, false // the RAM download needs the ISO file
@@ -1231,10 +1236,12 @@ func (a *App) hImage(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimPrefix(r.URL.Path, "/api/images/")
 	if r.Method == http.MethodPatch {
 		var req struct {
+			Name      *string        `json:"name"`
 			Hook      *bool          `json:"hook"`
 			Drivers   *bool          `json:"drivers"`
 			XPDrivers *bool          `json:"xpDrivers"`
 			LoadRAM   *bool          `json:"loadRam"`
+			NoRAMCopy *bool          `json:"noRamCopy"`
 			UseNFS    *bool          `json:"useNfs"`
 			Share     *string        `json:"share"`
 			ShareUser *string        `json:"shareUser"`
@@ -1271,6 +1278,13 @@ func (a *App) hImage(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
+		if req.Name != nil {
+			if err := a.renameImageLocked(found, *req.Name); err != nil {
+				a.mu.Unlock()
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
 		if req.Hook != nil && *req.Hook && !found.HookOK {
 			a.mu.Unlock()
 			http.Error(w, "the compatibility hook only works for Ubuntu-family (casper) images", http.StatusBadRequest)
@@ -1298,6 +1312,14 @@ func (a *App) hImage(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			found.XPDrivers = *req.XPDrivers
+		}
+		if req.NoRAMCopy != nil {
+			if *req.NoRAMCopy && found.Distro != puppyDistro {
+				a.mu.Unlock()
+				http.Error(w, "only Puppy Linux images have this choice", http.StatusBadRequest)
+				return
+			}
+			found.NoRAMCopy = *req.NoRAMCopy
 		}
 		if req.LoadRAM != nil {
 			if *req.LoadRAM && (found.Mode != "sanboot" || found.Folder) {
@@ -1434,6 +1456,7 @@ func (a *App) hImage(w http.ResponseWriter, r *http.Request) {
 	a.saveLocked()
 	a.mu.Unlock()
 	a.xpdForget(id)
+	a.dropPVEInitrds(id)
 	a.windowsSMBForget(id)
 	if gone != nil && !gone.Linked && !gone.Folder {
 		os.Remove(gone.Path)
@@ -2028,7 +2051,7 @@ func (a *App) peSourceChoice(im *Image, chosen string) (*peSource, error) {
 			}
 			continue
 		}
-		if r := peRank(pe.Name); r > bestRank {
+		if r := peRank(pe.detectedName()); r > bestRank {
 			best, bestRank = pe, r
 		}
 	}
@@ -2120,6 +2143,38 @@ func (a *App) writeImageBoot(b *strings.Builder, im *Image, base string) bool {
 		writeMemdiskBoot(b, im, base, isoURL)
 		return true
 	case "linux":
+		if im.PVE {
+			a.mu.Lock()
+			nfsUp := a.nfsActive
+			a.mu.Unlock()
+			if im.UseNFS && im.NFSArgs != "" && nfsUp {
+				// The hook layer links the ISO on the NFS export to
+				// /proxmox.iso, so the ISO itself is not downloaded. The
+				// kernel unpacks the ISO's zstd initrd and then the layer,
+				// so the much bigger gzip copy is not needed here.
+				args := strings.NewReplacer(
+					"{NFSHOST}", hostOnly(strings.TrimPrefix(strings.TrimPrefix(base, "http://"), "https://")),
+					"{NFSEXPORT}", "/"+im.ID,
+				).Replace(im.NFSArgs)
+				fmt.Fprintf(b, "kernel %s/f/%s/%s %s || goto failed\n", base, im.ID, im.Kernel, args)
+				for _, ir := range im.Initrds {
+					fmt.Fprintf(b, "initrd %s/f/%s/%s || goto failed\n", base, im.ID, ir)
+				}
+				fmt.Fprintf(b, "initrd %s/hook/%s.cpio || goto failed\n", base, im.ID)
+				b.WriteString("boot || goto failed\n")
+				return true
+			}
+			// Proxmox VE mounts its own installer squashfs files from
+			// /proxmox.iso inside the initramfs. The first initrd is
+			// Bootbeam's gzip copy of the zstd initrd (URL ends in initrd.img
+			// so iPXE gives it the name the kernel line asks for), and the
+			// second carries the whole ISO as a cpio entry named proxmox.iso.
+			fmt.Fprintf(b, "kernel %s/f/%s/%s %s || goto failed\n", base, im.ID, im.Kernel, im.Args)
+			fmt.Fprintf(b, "initrd %s/pve/%s/initrd.img || goto failed\n", base, im.ID)
+			fmt.Fprintf(b, "initrd %s proxmox.iso || goto failed\n", isoURL)
+			b.WriteString("boot || goto failed\n")
+			return true
+		}
 		useHook := im.Hook && im.HookOK && im.HookArgs != "" && !im.UseNFS
 		args := im.Args
 		if useHook {
@@ -2167,6 +2222,9 @@ func (a *App) writeImageBoot(b *strings.Builder, im *Image, base string) bool {
 			"{NFSHOST}", nfsHost,
 			"{NFSEXPORT}", "/"+im.ID,
 		).Replace(args)
+		if im.Distro == puppyDistro && im.NoRAMCopy {
+			args += " pfix=nocopy"
+		}
 		// The Linux remote helper is installed by the initrd hook. It runs on
 		// every way of booting a casper image (SMB share, RAM copy), and also
 		// on Debian-style live-boot images (NFS share or fetch= into RAM),
@@ -2212,7 +2270,10 @@ func (a *App) writeImageBoot(b *strings.Builder, im *Image, base string) bool {
 		}
 		// Everything the initrd hooks above do not cover (Fedora, Arch,
 		// Manjaro, openSUSE ...) gets the helper through systemd instead.
-		if !agentHook && !im.ArchHook && !im.DebLoop {
+		// MX Linux starts sysvinit by default, and Puppy has its own init.
+		// The openSUSE installer has no systemd units to add, and YaST would copy
+		// the extra arguments into the installed system's boot loader.
+		if !agentHook && !im.ArchHook && !im.DebLoop && im.Distro != suseInstallerDistro && im.Distro != mxDistro && im.Distro != puppyDistro {
 			a.mu.Lock()
 			agentKey := a.st.Config.AgentKey
 			a.mu.Unlock()
@@ -2222,7 +2283,7 @@ func (a *App) writeImageBoot(b *strings.Builder, im *Image, base string) bool {
 		for _, ir := range im.Initrds {
 			fmt.Fprintf(b, "initrd %s/f/%s/%s || goto failed\n", base, im.ID, ir)
 		}
-		if useHook || useSMB || agentHook || im.ArchHook || im.DebLoop || ((im.SuseNFS || im.NixLoop) && nfsHost != "") { // appended last: the kernel unpacks it after the distro's own initrd
+		if useHook || useSMB || agentHook || im.ArchHook || im.DebLoop || im.Distro == slaxDistro || ((im.SuseNFS || im.NixLoop) && nfsHost != "") { // appended last: the kernel unpacks it after the distro's own initrd
 			fmt.Fprintf(b, "initrd %s/hook/%s.cpio || goto failed\n", base, im.ID)
 		}
 		b.WriteString("boot || goto failed\n")
@@ -2864,6 +2925,111 @@ func (a *App) hISO(w http.ResponseWriter, r *http.Request) {
 	}
 	a.noteHTTP(r, im, "Downloading the ISO")
 	http.ServeContent(w, r, im.ID+".iso", st.ModTime(), f)
+}
+
+// /pve/<id>/initrd.img : the Proxmox VE installer initrd, decompressed from
+// zstd and recompressed as gzip so iPXE can combine it with the named
+// proxmox.iso initrd.
+func (a *App) hPVEInitrd(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, "/pve/")
+	id, name, ok := strings.Cut(rest, "/")
+	if !ok || name != "initrd.img" {
+		http.NotFound(w, r)
+		return
+	}
+	im, iso := a.findImage(id)
+	if im == nil || iso == nil || !im.PVE || im.Folder {
+		http.NotFound(w, r)
+		return
+	}
+	p := "boot/initrd.img"
+	if len(im.Initrds) > 0 {
+		p = im.Initrds[0]
+	}
+	e, ok := iso.lookup(p)
+	if !ok || e.dir {
+		http.NotFound(w, r)
+		return
+	}
+	rd, err := iso.reader(e)
+	if err != nil {
+		http.Error(w, "cannot read the installer initrd: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	var head [4]byte
+	n, _ := rd.ReadAt(head[:], 0)
+	a.noteHTTP(r, im, "Loading the installer initrd")
+	if n < 4 || head != [4]byte{0x28, 0xb5, 0x2f, 0xfd} {
+		http.ServeContent(w, r, "initrd.img", time.Time{}, rd)
+		return
+	}
+	f, err := a.pveInitrdFile(im, iso, rd)
+	if err != nil {
+		log.Printf("Proxmox initrd for %s: %v", im.Name, err)
+		http.Error(w, "cannot convert the installer initrd: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	defer f.Close()
+	// ServeContent sends a Content-Length. iPXE needs it: without one it
+	// enlarges its buffer for every chunk, which takes minutes at this size.
+	w.Header().Set("Content-Type", "application/octet-stream")
+	http.ServeContent(w, r, "", time.Time{}, f)
+}
+
+// pveInitrdFile opens the gzip copy of a zstd compressed Proxmox VE initrd,
+// making it on first use. Copies are kept in <data>/cache.
+func (a *App) pveInitrdFile(im *Image, iso *isoFS, rd io.Reader) (*os.File, error) {
+	a.pveMu.Lock()
+	defer a.pveMu.Unlock()
+	dir := filepath.Join(a.dir, "cache")
+	name := filepath.Join(dir, fmt.Sprintf("pve-%s-%d-%d.img", im.ID, iso.size, iso.modTime.Unix()))
+	if f, err := os.Open(name); err == nil {
+		return f, nil
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	a.dropPVEInitrds(im.ID) // copies made from an older ISO file
+	tmp, err := os.CreateTemp(dir, "pve-"+im.ID+"-*.tmp")
+	if err != nil {
+		return nil, err
+	}
+	err = zstdToGzip(tmp, rd)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), name)
+	}
+	if err != nil {
+		os.Remove(tmp.Name())
+		return nil, err
+	}
+	return os.Open(name)
+}
+
+// dropPVEInitrds removes the converted initrds of one image.
+func (a *App) dropPVEInitrds(id string) {
+	old, _ := filepath.Glob(filepath.Join(a.dir, "cache", "pve-"+id+"-*"))
+	for _, p := range old {
+		os.Remove(p)
+	}
+}
+
+func zstdToGzip(w io.Writer, r io.Reader) error {
+	zr, err := zstd.NewReader(r)
+	if err != nil {
+		return err
+	}
+	defer zr.Close()
+	gz, err := gzip.NewWriterLevel(w, gzip.BestSpeed)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(gz, zr); err != nil {
+		return err
+	}
+	return gz.Close()
 }
 
 // /f/<id>/<path inside the ISO> : a single file taken out of the ISO.

@@ -70,6 +70,7 @@ type wlRuntime struct {
 
 	dbus       *dbusConn
 	dbusPortal bool
+	shellBus   *dbusConn // GNOME Kiosk's screenshot service, see kiosk.go
 }
 
 func (r *wlRuntime) Close() {
@@ -82,6 +83,7 @@ func (r *wlRuntime) Close() {
 	if r.dbus != nil {
 		r.dbus.Close()
 	}
+	r.closeKioskBus()
 }
 
 func waylandSocketCandidates(runtimeDir string) []string {

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"embed"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -16,7 +17,7 @@ import (
 // ISO into RAM and expose it as /dev/loop7, where casper / live-boot expect to
 // find their medium. Kernel and original initrd stay untouched.
 
-//go:embed hook/bootbeam-init hook/bootbeam-debian-init hook/bootbeam-fetch hook/70bootbeam
+//go:embed hook/bootbeam-init hook/bootbeam-debian-init hook/bootbeam-fetch hook/bootbeam-pve-init hook/mx-3.sh hook/puppy-boot-specs hook/70bootbeam
 var hookFS embed.FS
 
 //go:embed hook/archbang-config hook/archbang-nfs hook/archbang-udhcpc
@@ -143,18 +144,56 @@ func (a *App) hHook(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if im.PVE && im.UseNFS {
+		if iso == nil {
+			http.Error(w, "cannot open the ISO", http.StatusInternalServerError)
+			return
+		}
+		data, err := pveHookArchive(iso)
+		if err != nil {
+			log.Printf("Proxmox initrd layer for %s: %v", im.Name, err)
+			http.Error(w, "Proxmox initrd layer: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		a.noteHTTP(r, im, "Loading the Proxmox NFS initrd layer")
+		http.ServeContent(w, r, "bootbeam-pve-hook.cpio", time.Time{}, bytes.NewReader(data))
+		return
+	}
+	if im.Distro == slaxDistro {
+		var data []byte
+		err := errors.New("cannot open the ISO")
+		if iso != nil {
+			data, err = slaxHookArchive(iso)
+		}
+		if err != nil {
+			// Slax still boots without the layer on the cards it knows.
+			log.Printf("Slax network drivers for %s: %v (virtio, vmxnet3 and Hyper-V cards will not work)", im.Name, err)
+			data = cpioNewc(nil)
+		}
+		a.noteHTTP(r, im, "Loading the Slax network driver layer")
+		http.ServeContent(w, r, "bootbeam-slax-hook.cpio", time.Time{}, bytes.NewReader(data))
+		return
+	}
 	if im.NixLoop {
 		if iso == nil {
 			http.Error(w, "cannot open the ISO", http.StatusInternalServerError)
 			return
 		}
-		data, err := nixHookArchive(iso)
+		what, build := "NixOS", nixHookArchive
+		switch im.Distro {
+		case mxDistro:
+			what, build = "MX Linux", mxHookArchive
+		case puppyDistro:
+			what, build = puppyDistro, puppyHookArchive
+		}
+		data, err := build(iso)
 		if err != nil {
-			http.Error(w, "NixOS initrd layer: "+err.Error(), http.StatusInternalServerError)
+			log.Printf("%s initrd layer for %s: %v", what, im.Name, err)
+			http.Error(w, what+" initrd layer: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
-		a.noteHTTP(r, im, "Loading the NixOS initrd layer")
-		http.ServeContent(w, r, "bootbeam-nixos-hook.cpio", time.Time{}, bytes.NewReader(data))
+		a.noteHTTP(r, im, "Loading the "+what+" initrd layer")
+		http.ServeContent(w, r, "bootbeam-loop-hook.cpio", time.Time{}, bytes.NewReader(data))
 		return
 	}
 	if im.DebLoop {

@@ -39,6 +39,7 @@ type fakePortalServer struct {
 	helloSeen   bool
 	matches     []string
 	dropShots   int
+	kiosk       bool // offer GNOME Kiosk's screenshot service
 }
 
 func startFakePortal(t *testing.T, signalFirst bool) *fakePortalServer {
@@ -217,8 +218,14 @@ messages:
 				return
 			}
 		case "NameHasOwner":
+			nr := dbusReader{b: m.body}
+			name, _ := nr.str()
+			has := uint32(1)
+			if name == shellShot && !s.kiosk {
+				has = 0
+			}
 			rep := testDBusMsg(2, nextSerial(), m.serial, "", "", "", "b", func(w *dbusWriter) {
-				w.u32(1)
+				w.u32(has)
 			})
 			if err := write(rep); err != nil {
 				s.setErr(err)
@@ -236,6 +243,25 @@ messages:
 				return
 			}
 			r := dbusReader{b: m.body}
+			if m.iface == shellShot {
+				r.u32()
+				r.u32()
+				path, err := r.str()
+				if err == nil {
+					err = os.WriteFile(path, pngData, 0o600)
+				}
+				if err == nil {
+					err = write(testDBusMsg(2, nextSerial(), m.serial, "", "", "", "bs", func(w *dbusWriter) {
+						w.u32(1)
+						w.str(path)
+					}))
+				}
+				if err != nil {
+					s.setErr(err)
+					return
+				}
+				continue
+			}
 			parent, err := r.str()
 			if err != nil {
 				s.setErr(err)

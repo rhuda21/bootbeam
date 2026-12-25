@@ -18,7 +18,7 @@ import (
 // example) without unpacking or mounting it: only the metadata and the blocks
 // of the files that are asked for are read.
 //
-// Supported: gzip (zlib) and zstd compression, directories (basic and
+// Supported: gzip (zlib), xz and zstd compression, directories (basic and
 // extended), regular files (basic and extended) with fragments and sparse
 // blocks, symlinks as text. Other compressions return an error.
 
@@ -127,8 +127,8 @@ func openSquashFS(r io.ReaderAt, size int64) (*squashFS, error) {
 	if s.blockSize == 0 || s.blockSize > 1<<20 || s.blockSize != 1<<s.blockLog {
 		return nil, errors.New("bad SquashFS block size")
 	}
-	if s.compression != 1 && s.compression != 6 {
-		return nil, fmt.Errorf("SquashFS compression %d is not supported (only gzip and zstd)", s.compression)
+	if s.compression != 1 && s.compression != 4 && s.compression != 6 {
+		return nil, fmt.Errorf("SquashFS compression %d is not supported (only gzip, xz and zstd)", s.compression)
 	}
 	return &squashFS{r: r, size: size, sb: s, meta: map[int64]sqMeta{}}, nil
 }
@@ -156,6 +156,15 @@ func (s *squashFS) decompress(src []byte, max int) ([]byte, error) {
 			return nil, errors.New("zstd decoder is not available")
 		}
 		out, err := sqZstdDec.DecodeAll(src, nil)
+		if err != nil {
+			return nil, err
+		}
+		if len(out) > max {
+			return nil, errors.New("SquashFS block larger than expected")
+		}
+		return out, nil
+	case 4:
+		out, err := xzDecode(src)
 		if err != nil {
 			return nil, err
 		}

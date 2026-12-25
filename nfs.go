@@ -70,6 +70,8 @@ type nfsServer struct {
 	mountPort uint32
 	closers   []io.Closer
 	conns     map[net.Conn]bool
+	long      map[uint64]string // paths too long for a file handle, by hash
+	indexed   map[string]bool   // images whose long paths are all in long
 	mu        sync.Mutex
 	once      sync.Once
 }
@@ -382,6 +384,7 @@ func (s *nfsServer) call(msg []byte, peer string, max int) ([]byte, bool) {
 			return rpcReply(xid, 2, new(xdr).u32(3).u32(3).b), true
 		}
 		body, handled = s.nfsCall(proc, in, peer, max)
+		body = nfsFailure(proc, body)
 	default:
 		s.a.svcError("nfs", peer, "", "unsupported RPC program")
 		return rpcReply(xid, 1, nil), true // PROG_UNAVAIL
@@ -445,12 +448,16 @@ func (s *nfsServer) mountCall(vers, proc uint32, in *xdrIn, peer string) ([]byte
 		if in.bad {
 			return new(xdr).u32(nfs3ErrInval).b, true
 		}
+		if vers >= 3 && dir != "" && strings.Trim(dir, "/") == "" {
+			s.a.svcRequest("nfs", peer, "mount "+dir)
+			return new(xdr).u32(0).opaque([]byte(nfsRootFH)).u32(1).u32(rpcAuthSys).b, true
+		}
 		im, sub, ok := s.exportImage(dir)
 		if !ok {
 			s.a.svcError("nfs", peer, "mount "+dir, "no such export")
 			return new(xdr).u32(nfs3ErrNoEnt).b, true
 		}
-		fh := makeFH(im.ID, sub)
+		fh := s.makeFH(im.ID, sub)
 		if fh == nil {
 			return new(xdr).u32(nfs3ErrNameLong).b, true
 		}
@@ -474,17 +481,8 @@ func (s *nfsServer) mountCall(vers, proc uint32, in *xdrIn, peer string) ([]byte
 		return []byte{}, true
 	case 5: // EXPORT
 		x := new(xdr).bool(true)
-		s.a.mu.Lock()
-		var ids []string
-		for _, im := range s.a.st.Images {
-			if im.Mode == "linux" || im.Mode == "wimboot" {
-				ids = append(ids, "/"+im.ID)
-			}
-		}
-		s.a.mu.Unlock()
-		sort.Strings(ids)
-		for _, dir := range ids {
-			x.str(dir)
+		for _, id := range s.exportIDs() {
+			x.str("/" + id)
 			x.u32(0) // no group restrictions
 		}
 		x.bool(false)
@@ -522,8 +520,75 @@ func (s *nfsServer) exportImage(dir string) (*Image, string, bool) {
 // ---------- file handles ----------
 
 // A handle is the image ID followed by the path inside the ISO. Handles stay
-// valid across a restart, which a table of numbers would not.
-func makeFH(id, path string) []byte {
+// valid across a restart, which a table of numbers would not. A path too long
+// for that is replaced by its hash, which longPath turns back into the path.
+func (s *nfsServer) makeFH(id, path string) []byte {
+	if b := pathFH(id, path); b != nil {
+		return b
+	}
+	h := nfsHash(id, path)
+	b := binary.BigEndian.AppendUint64([]byte("H1/"+id+"/"), h)
+	if len(b) > nfs3FHSmax {
+		return nil
+	}
+	s.mu.Lock()
+	if s.long == nil {
+		s.long = map[uint64]string{}
+	}
+	s.long[h] = path
+	s.mu.Unlock()
+	return b
+}
+
+func (s *nfsServer) parseHandle(b []byte) (id, path string, ok bool) {
+	if len(b) < 13 || string(b[:3]) != "H1/" || b[len(b)-9] != '/' {
+		return parseFH(b)
+	}
+	id = string(b[3 : len(b)-9])
+	path, ok = s.longPath(id, binary.BigEndian.Uint64(b[len(b)-8:]))
+	return id, path, ok
+}
+
+// longPath finds the path behind a hashed handle. A client may still hold one
+// from before Bootbeam restarted; the image is then searched once for all of
+// its long paths.
+func (s *nfsServer) longPath(id string, h uint64) (string, bool) {
+	s.mu.Lock()
+	p, ok := s.long[h]
+	done := s.indexed[id]
+	s.mu.Unlock()
+	if ok || done {
+		return p, ok
+	}
+	_, iso := s.a.findImage(id)
+	if iso == nil {
+		return "", false
+	}
+	var walk func(e isoEntry, dir string, depth int)
+	walk = func(e isoEntry, dir string, depth int) {
+		for _, c := range iso.smbChildren(e) {
+			cp := nfsJoin(dir, c.name)
+			if pathFH(id, cp) == nil {
+				s.makeFH(id, cp)
+			}
+			if c.dir && depth < 32 {
+				walk(c, cp, depth+1)
+			}
+		}
+	}
+	walk(iso.smbRoot(), "", 0)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.indexed == nil {
+		s.indexed = map[string]bool{}
+	}
+	s.indexed[id] = true
+	p, ok = s.long[h]
+	return p, ok
+}
+
+// pathFH is the handle that holds the path itself, or nil if it does not fit.
+func pathFH(id, path string) []byte {
 	b := make([]byte, 0, 3+len(id)+1+len(path))
 	b = append(b, 'E', '1', '/')
 	b = append(b, id...)
@@ -580,13 +645,61 @@ type nfsTarget struct {
 	ent  isoEntry
 }
 
+// nfsFailure completes a reply that is only an error status. Every procedure
+// but NULL and GETATTR follows it with optional attributes; without them Linux
+// reports "Input/output error" for a file that simply does not exist.
+func nfsFailure(proc uint32, body []byte) []byte {
+	if proc > 1 && len(body) == 4 {
+		return new(xdr).raw(body).bool(false).b
+	}
+	return body
+}
+
+// nfsRootFH is the handle of "/", a folder that lists the exported images.
+// openSUSE's libzypp mounts the top of the server to look for signing keys,
+// and stops with an error when it cannot (NFSv4 servers always have one).
+const nfsRootFH = "R1/root"
+
+func (s *nfsServer) rootTarget() nfsTarget {
+	return nfsTarget{iso: &isoFS{}, ent: isoEntry{dir: true}}
+}
+
+// exportIDs lists the images that can be mounted.
+func (s *nfsServer) exportIDs() []string {
+	s.a.mu.Lock()
+	defer s.a.mu.Unlock()
+	var ids []string
+	for _, im := range s.a.st.Images {
+		if im.Mode == "linux" || im.Mode == "wimboot" {
+			ids = append(ids, im.ID)
+		}
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// child is the target for an entry returned by children.
+func (s *nfsServer) child(t nfsTarget, e isoEntry) (nfsTarget, bool) {
+	if t.im == nil {
+		c, st := s.target(e.name, "")
+		return c, st == nfs3OK
+	}
+	return nfsTarget{im: t.im, iso: t.iso, id: t.id, path: nfsJoin(t.path, e.name), ent: e}, true
+}
+
 func (s *nfsServer) resolve(in *xdrIn) (nfsTarget, uint32) {
 	fh := in.opaque()
 	if in.bad {
 		return nfsTarget{}, nfs3ErrBadHandle
 	}
-	id, path, ok := parseFH(fh)
+	if string(fh) == nfsRootFH {
+		return s.rootTarget(), nfs3OK
+	}
+	id, path, ok := s.parseHandle(fh)
 	if !ok {
+		if strings.HasPrefix(string(fh), "H1/") {
+			return nfsTarget{}, nfs3ErrStale
+		}
 		return nfsTarget{}, nfs3ErrBadHandle
 	}
 	return s.target(id, path)
@@ -608,10 +721,20 @@ func (s *nfsServer) target(id, path string) (nfsTarget, uint32) {
 }
 
 func (s *nfsServer) children(t nfsTarget) []isoEntry {
+	if t.im == nil {
+		var out []isoEntry
+		for _, id := range s.exportIDs() {
+			out = append(out, isoEntry{name: id, dir: true})
+		}
+		return out
+	}
 	kids := t.iso.smbChildren(t.ent)
 	out := append([]isoEntry(nil), kids...)
 	if t.im.NixLoop && t.path == "" {
-		out = append(out, t.iso.rawImageEntry()) // NixOS: the ISO file itself, for the initrd to attach as a disk
+		out = append(out, t.iso.rawImageEntry()) // NixOS, MX Linux: the ISO file itself, for the initrd to attach as a disk
+	}
+	if t.im.PVE && t.im.UseNFS && t.path == "" {
+		out = append(out, t.iso.rawImageEntry()) // Proxmox VE: the ISO file, which the installer mounts as /proxmox.iso
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		return strings.ToLower(out[i].name) < strings.ToLower(out[j].name)
@@ -684,15 +807,18 @@ func (s *nfsServer) nfsCall(proc uint32, in *xdrIn, peer string, max int) ([]byt
 			return new(xdr).u32(nfs3ErrNotDir).b, true
 		}
 		if name == "" || name == "." {
-			return nfsLookupOK(s, t, t.ent, t.path), true
+			return nfsLookupOK(s, t), true
 		}
 		if name == ".." {
+			if t.im == nil {
+				return nfsLookupOK(s, t), true
+			}
 			p := nfsParent(t.path)
 			pt, st := s.target(t.id, p)
 			if st != nfs3OK {
 				return new(xdr).u32(st).b, true
 			}
-			return nfsLookupOK(s, pt, pt.ent, p), true
+			return nfsLookupOK(s, pt), true
 		}
 		if strings.ContainsAny(name, "/\\\x00") || len(name) > 255 {
 			return new(xdr).u32(nfs3ErrInval).b, true
@@ -716,8 +842,11 @@ func (s *nfsServer) nfsCall(proc uint32, in *xdrIn, peer string, max int) ([]byt
 		if !found {
 			return new(xdr).u32(nfs3ErrNoEnt).b, true
 		}
-		p := nfsJoin(t.path, child.name)
-		return nfsLookupOK(s, t, child, p), true
+		ct, ok := s.child(t, child)
+		if !ok {
+			return new(xdr).u32(nfs3ErrNoEnt).b, true
+		}
+		return nfsLookupOK(s, ct), true
 
 	case 4: // ACCESS
 		t, st := s.resolve(in)
@@ -831,13 +960,20 @@ func (s *nfsServer) nfsCall(proc uint32, in *xdrIn, peer string, max int) ([]byt
 	return nil, false
 }
 
+func (s *nfsServer) targetFH(t nfsTarget) []byte {
+	if t.im == nil {
+		return []byte(nfsRootFH)
+	}
+	return s.makeFH(t.id, t.path)
+}
+
 // nfsLookupOK encodes a successful LOOKUP: handle plus attributes.
-func nfsLookupOK(s *nfsServer, parent nfsTarget, child isoEntry, path string) []byte {
+func nfsLookupOK(s *nfsServer, t nfsTarget) []byte {
 	x := new(xdr).u32(nfs3OK)
 	// LOOKUP3resok.object is a plain nfs_fh3 (length + data), unlike the
 	// post_op_fh3 used by READDIRPLUS, which has a bool in front.
-	x.opaque(makeFH(parent.id, path))
-	x.bool(true).raw(s.fattr(nfsTarget{im: parent.im, iso: parent.iso, id: parent.id, path: path, ent: child}))
+	x.opaque(s.targetFH(t))
+	x.bool(true).raw(s.fattr(t))
 	x.bool(false) // dir_attributes: the parent's attributes are unchanged
 	return x.b
 }
@@ -880,14 +1016,17 @@ func (s *nfsServer) readDir(plus bool, in *xdrIn, max int) ([]byte, bool) {
 	i := start
 	for ; i < len(kids); i++ {
 		kid := kids[i]
-		cp := nfsJoin(t.path, kid.name)
+		ct, ok := s.child(t, kid)
+		if !ok {
+			continue // an image whose file is missing right now
+		}
 		x := new(xdr)
-		x.u64(nfsHash(t.id, cp))
+		x.u64(nfsHash(ct.id, ct.path))
 		x.str(kid.name)
 		x.u64(uint64(i + 1))
 		if plus {
-			x.bool(true).raw(s.fattr(nfsTarget{im: t.im, iso: t.iso, id: t.id, path: cp, ent: kid}))
-			if fh := makeFH(t.id, cp); fh != nil {
+			x.bool(true).raw(s.fattr(ct))
+			if fh := s.targetFH(ct); fh != nil {
 				x.bool(true).opaque(fh)
 			} else {
 				x.bool(false)

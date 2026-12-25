@@ -18,7 +18,7 @@ import (
 // types and clicks through a virtual keyboard and mouse instead.
 type shotBackend struct {
 	r         *wlRuntime
-	tool      string // "spectacle", "grim", "gnome-screenshot" or "portal"
+	tool      string // "spectacle", "grim", "gnome-screenshot", "gnome-kiosk" or "portal"
 	spectacle string
 }
 
@@ -108,6 +108,14 @@ func (b *shotBackend) tryTool(name string, args func(string) []string, maxW, qua
 
 func (b *shotBackend) Capture(maxW, quality int) ([]byte, int, int, error) {
 	var errs []string
+	if b.tool == "" || b.tool == kioskTool {
+		jpg, w, h, err := b.r.kioskScreenshot(maxW, quality)
+		if err == nil {
+			b.tool = kioskTool
+			return jpg, w, h, nil
+		}
+		errs = append(errs, kioskTool+": "+err.Error())
+	}
 	order := []string{}
 	if b.tool != "" {
 		order = append(order, b.tool) // the one that worked last time

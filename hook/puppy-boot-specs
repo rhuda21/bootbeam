@@ -1,0 +1,79 @@
+# Bootbeam: attach the network ISO as a disk (Puppy Linux).
+#
+# Puppy's init sources /BOOT_SPECS before it looks for its files. Its initrd has
+# no network drivers and no NFS client, so Bootbeam adds both, from the ISO's own
+# driver file (zdrv), in /lib/modules. The helper then sets up the network,
+# mounts Bootbeam's NFS export and attaches the ISO file on it as a loop disk,
+# and PDRV tells the init to use that disk instead of searching the computer's
+# own. This file runs inside the init: it must never exit.
+
+bootbeam_attach() {
+	local f alias n=0 d
+	echo "Bootbeam: connecting to the network" >/dev/console
+	while [ "$n" -lt 20 ]; do
+		for f in $(find /sys/devices -name modalias 2>/dev/null); do
+			alias=$(cat "$f" 2>/dev/null)
+			[ -n "$alias" ] && modprobe -q "$alias" >/dev/null 2>&1
+		done
+		for d in /sys/class/net/*/device; do
+			[ -e "$d" ] && break 2
+		done
+		n=$((n + 1))
+		sleep 1
+	done
+	modprobe nfsv3 >/tmp/bootbeam.log 2>&1
+	/bootbeam/agent nixboot >>/tmp/bootbeam.log 2>&1 || return 1
+	for d in /sys/block/loop*; do
+		grep -q bootbeam-image "$d/loop/backing_file" 2>/dev/null || continue
+		BB_LOOP=${d##*/}
+		PDRV=$BB_LOOP
+		return 0
+	done
+	return 1
+}
+
+# The init calls this when all its files are loaded. This version does the same
+# and then looks after the network disk.
+bootbeam_umount_unneeded() {
+	local p d dns srv fw
+	for p in $(mount | cut -f1 -d' ' | grep '^/dev' | grep -v loop | cut -f3 -d'/'); do
+		case "$KEEPMOUNTED" in
+		*"$p"*) ;;
+		*) umount "/dev/$p" ;;
+		esac
+	done
+	case "$KEEPMOUNTED" in
+	*"$BB_LOOP"*) ;;
+	*)	# Everything was copied into RAM: let go of the network disk.
+		umount "/dev/$BB_LOOP" && losetup -d "/dev/$BB_LOOP" && umount /run/bootbeam-iso
+		return 0
+		;;
+	esac
+	# Not enough memory for a copy: Puppy keeps reading its files over this
+	# network card, so its connection manager must not reset the card.
+	for d in /sys/class/net/*/device; do
+		d=${d%/device}
+		grep -qi "bootbeam.mac=$(cat "$d/address")" /proc/cmdline || continue
+		dns=$(grep -o "bootbeam.dns=[0-9.]*" /proc/cmdline | cut -f2 -d=)
+		{
+			echo "DAEMON_OPTS=\"--nodnsproxy --nodevice=${d##*/}\""
+			[ -n "$dns" ] && echo "mkdir -p /run/connman; echo nameserver $dns >/run/connman/resolv.conf"
+		} >>/pup_new/etc/default/connman
+	done
+	# Its firewall blocks all traffic before it adds its rules, and would hang
+	# there because the iptables program is read over the network too. Let the
+	# share through first; everything else is filtered as usual.
+	srv=$(grep -o "bootbeam.nfsroot=[0-9.]*" /proc/cmdline | cut -f2 -d=)
+	fw=/pup_new/etc/init.d/rc.firewall
+	if [ -n "$srv" ] && [ -f "$fw" ]; then
+		sed -i "s/^\\\$IPT -P INPUT DROP/\\\$IPT -A INPUT -s $srv -p tcp --sport 2049 -j ACCEPT\n\\\$IPT -A OUTPUT -d $srv -p tcp --dport 2049 -j ACCEPT\n&/" "$fw"
+	fi
+}
+
+if grep -q "bootbeam.nfsroot=" /proc/cmdline; then
+	if bootbeam_attach; then
+		umount_unneeded() { bootbeam_umount_unneeded; }
+	else
+		cat /tmp/bootbeam.log >/dev/console
+	fi
+fi

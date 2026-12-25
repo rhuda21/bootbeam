@@ -54,8 +54,9 @@ var (
 	gnomeLast  string
 )
 
-// gnomeUser finds the desktop user's runtime folder: the user (not root) that
-// has a session bus there. The first such user is the one logged in.
+// gnomeUser finds the desktop user's runtime folder: the user that has a
+// session bus there. The first such user is the one logged in. Root counts only
+// with a running Wayland desktop, as in openSUSE Leap 16's installer.
 func gnomeUser(root string) (uid int, dir string, ok bool) {
 	ents, err := os.ReadDir(root)
 	if err != nil {
@@ -71,14 +72,18 @@ func gnomeUser(root string) (uid int, dir string, ok bool) {
 			uids = append(uids, n)
 		}
 	}
-	if len(uids) == 0 {
-		return 0, "", false
-	}
 	sort.Ints(uids)
 	for _, n := range uids { // normal users first, system accounts (gdm) last
 		if n >= 1000 {
 			return n, filepath.Join(root, strconv.Itoa(n)), true
 		}
+	}
+	rootDir := filepath.Join(root, "0")
+	if _, err := os.Stat(filepath.Join(rootDir, "bus")); err == nil && hasWaylandSocket(rootDir) {
+		return 0, rootDir, true
+	}
+	if len(uids) == 0 {
+		return 0, "", false
 	}
 	return uids[0], filepath.Join(root, strconv.Itoa(uids[0])), true
 }

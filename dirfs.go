@@ -213,7 +213,10 @@ func folderBootable(rc Recipe) (bool, string) {
 			return false, "The Debian installer attaches the ISO file as a disk, so it needs the ISO."
 		}
 		if rc.NixLoop {
-			return false, "NixOS attaches the ISO file as a disk, so it needs the ISO."
+			return false, rc.Distro + " attaches the ISO file as a disk, so it needs the ISO."
+		}
+		if rc.PVE {
+			return false, "Proxmox VE's installer mounts the ISO file itself, so it needs the ISO."
 		}
 		if rc.NFSArgs != "" || rc.SMBArgs != "" || !strings.Contains(rc.Args, "{ISO}") {
 			return true, ""

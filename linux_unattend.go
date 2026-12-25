@@ -48,7 +48,7 @@ func linuxMethodName(la *LinuxUnattend, im *Image) string {
 	}
 	hint := ""
 	if im != nil {
-		hint = strings.ToLower(im.Distro + " " + im.Name + " " + im.Kernel + " " + im.Args)
+		hint = strings.ToLower(im.Distro + " " + im.detectedName() + " " + im.Kernel + " " + im.Args)
 	}
 	switch {
 	case im != nil && (im.Kernel == casperKernel || strings.Contains(hint, "ubuntu") || strings.Contains(hint, "mint")):
@@ -70,7 +70,7 @@ func linuxMethodName(la *LinuxUnattend, im *Image) string {
 // linuxAutoMethod is the install method actually used by a booting image, or
 // "" when automatic installation is off.
 func linuxAutoMethod(im *Image) string {
-	if im == nil || im.Mode != "linux" || im.LinuxAuto == nil || !im.LinuxAuto.On {
+	if im == nil || im.Mode != "linux" || noLinuxAuto(im) != "" || im.LinuxAuto == nil || !im.LinuxAuto.On {
 		return ""
 	}
 	return linuxMethodName(im.LinuxAuto, im)
@@ -174,6 +174,11 @@ func validateLinuxUnattend(im *Image, la *LinuxUnattend) error {
 
 	if la.On && im != nil && im.Mode != "linux" {
 		return errors.New("automatic Linux install only works for Linux images")
+	}
+	if la.On && im != nil {
+		if why := noLinuxAuto(im); why != "" {
+			return errors.New(why)
+		}
 	}
 	if la.Hostname != "" && !linuxHostRe.MatchString(la.Hostname) {
 		return errors.New("the hostname may only contain letters, numbers, dots and dashes")

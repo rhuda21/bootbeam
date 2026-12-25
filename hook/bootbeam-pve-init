@@ -1,0 +1,120 @@
+#!/bin/sh
+# Bootbeam Proxmox VE hook.
+# The kernel runs this (rdinit=/bootbeam-pve-init) instead of the installer's
+# /init. It brings up the network card, mounts Bootbeam's read-only NFS export
+# and links the ISO file on it to /proxmox.iso, which is where the installer's
+# own /init looks when it is started over the network. Then /init takes over,
+# unchanged. No "set -e" here: this is PID 1, so exiting would panic the kernel.
+export PATH=/sbin:/bin:/usr/bin:/usr/sbin
+
+ISO=/run/bootbeam-iso/.bootbeam-image.iso
+
+/bin/busybox mkdir -p /proc /sys /dev /run
+/bin/busybox mount -t proc proc /proc 2>/dev/null
+/bin/busybox mount -t sysfs sysfs /sys 2>/dev/null
+/bin/busybox mount -t devtmpfs devtmpfs /dev 2>/dev/null
+
+say() {
+	echo "Bootbeam: $*" >/dev/console 2>/dev/null
+}
+
+NFSROOT=""
+IP=""
+MASK=""
+GW=""
+MAC=""
+for arg in $(cat /proc/cmdline); do
+	case "$arg" in
+	bootbeam.nfsroot=*) NFSROOT="${arg#bootbeam.nfsroot=}" ;;
+	bootbeam.ip=*) IP="${arg#bootbeam.ip=}" ;;
+	bootbeam.mask=*) MASK="${arg#bootbeam.mask=}" ;;
+	bootbeam.gw=*) GW="${arg#bootbeam.gw=}" ;;
+	bootbeam.mac=*) MAC="${arg#bootbeam.mac=}" ;;
+	esac
+done
+
+# load_nics [bridges]: load a driver for every network card. The installer's
+# initrd has none, so they come from the tree Bootbeam adds in /bootbeam, which
+# holds only network drivers and NFS. With "bridges", also load the installer's
+# own drivers, in case the card sits behind a USB or PCI controller.
+load_nics() {
+	for f in $(find /sys/devices -name modalias 2>/dev/null); do
+		alias="$(cat "$f" 2>/dev/null)"
+		[ -n "$alias" ] || continue
+		modprobe -d /bootbeam -q "$alias" 2>/dev/null
+		[ "$1" = bridges ] && modprobe -q "$alias" 2>/dev/null
+	done
+}
+
+# find_nic: print the card the computer booted from.
+find_nic() {
+	for d in /sys/class/net/*; do
+		[ -e "$d/device" ] || continue
+		if [ -z "$MAC" ] || [ "$(cat "$d/address" 2>/dev/null)" = "$MAC" ]; then
+			echo "${d##*/}"
+			return 0
+		fi
+	done
+	return 1
+}
+
+net_up() {
+	IFACE=""
+	n=0
+	while [ "$n" -lt 20 ]; do
+		if [ "$n" -lt 3 ]; then load_nics; else load_nics bridges; fi
+		IFACE="$(find_nic)" && break
+		sleep 1
+		n=$((n + 1))
+	done
+	if [ -z "$IFACE" ]; then
+		say "no driver found for the network card $MAC"
+		return 1
+	fi
+	if [ -z "$IP" ] || [ -z "$MASK" ]; then
+		say "the boot menu did not pass an IP address"
+		return 1
+	fi
+	ifconfig "$IFACE" "$IP" netmask "$MASK" up || return 1
+	[ -n "$GW" ] && route add default gw "$GW" 2>/dev/null
+	n=0
+	while [ "$n" -lt 20 ] && [ "$(cat "/sys/class/net/$IFACE/carrier" 2>/dev/null)" != 1 ]; do
+		sleep 1
+		n=$((n + 1))
+	done
+	say "network is up on $IFACE ($IP)"
+}
+
+attach_iso() {
+	modprobe -q loop 2>/dev/null
+	modprobe -q isofs 2>/dev/null
+	modprobe -d /bootbeam nfsv3 || say "could not load the NFS client"
+	n=0
+	while [ "$n" -lt 10 ]; do
+		if /bootbeam-agent-amd64 nfsmount "$NFSROOT" /run/bootbeam-iso; then
+			if [ -f "$ISO" ]; then
+				ln -sf "$ISO" /proxmox.iso
+				say "reading the ISO from $NFSROOT over NFS"
+				return 0
+			fi
+			say "$NFSROOT does not contain the ISO file"
+			return 1
+		fi
+		sleep 2
+		n=$((n + 1))
+	done
+	say "could not mount $NFSROOT"
+	return 1
+}
+
+if [ -n "$NFSROOT" ] && net_up && attach_iso; then
+	:
+else
+	say "NFS boot failed; the installer will not find its ISO"
+	sleep 5
+fi
+
+# /init mounts these itself.
+umount /sys 2>/dev/null
+umount /proc 2>/dev/null
+exec /init "$@"

@@ -128,9 +128,11 @@ func (w *dbusWriter) u64(v uint64) {
 	w.b = binary.LittleEndian.AppendUint64(w.b, v)
 }
 
+// str writes a STRING or OBJECT_PATH: the length without the terminating NUL,
+// the bytes and the NUL.
 func (w *dbusWriter) str(s string) {
 	w.align(4)
-	w.b = binary.LittleEndian.AppendUint32(w.b, uint32(len(s)+1))
+	w.b = binary.LittleEndian.AppendUint32(w.b, uint32(len(s)))
 	w.b = append(w.b, s...)
 	w.b = append(w.b, 0)
 }
@@ -456,14 +458,15 @@ func (r *dbusReader) str() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if n == 0 {
-		return "", nil
-	}
-	if r.pos+int(n) > len(r.b) {
+	if int64(r.pos)+int64(n)+1 > int64(len(r.b)) {
 		return "", io.ErrUnexpectedEOF
 	}
-	s := string(r.b[r.pos : r.pos+int(n)-1])
+	s := string(r.b[r.pos : r.pos+int(n)])
 	r.pos += int(n)
+	if r.b[r.pos] != 0 {
+		return "", errors.New("D-Bus: bad string")
+	}
+	r.pos++
 	return s, nil
 }
 
