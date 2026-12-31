@@ -373,6 +373,7 @@ func (c *cowDisk) WriteAt(src []byte, off int64) (int, error) {
 		return 0, errors.New("write outside virtual disk")
 	}
 	written := 0
+	var fresh []uint64 // blocks stored in the overlay for the first time
 	for len(src) > 0 {
 		block := uint64(off / cowBlockSize)
 		within := off % cowBlockSize
@@ -394,30 +395,38 @@ func (c *cowDisk) WriteAt(src []byte, off int64) (int, error) {
 			if _, err := c.delta.WriteAt(buf, c.dataOffset+int64(block)*cowBlockSize); err != nil {
 				return written, err
 			}
-			if err := c.setMapped(block); err != nil {
-				return written, err
-			}
+			fresh = append(fresh, block)
 		} else if _, err := c.delta.WriteAt(src[:n], c.dataOffset+int64(block)*cowBlockSize+within); err != nil {
 			return written, err
 		}
 		written += n
 		src, off = src[n:], off+int64(n)
 	}
+	if err := c.setMapped(fresh); err != nil {
+		return 0, err
+	}
 	return written, nil
 }
 
 func (c *cowDisk) isMapped(block uint64) bool { return c.bitmap[block/8]&(1<<(block%8)) != 0 }
 
-func (c *cowDisk) setMapped(block uint64) error {
-	index := block / 8
-	// Persist the block payload before publishing its allocation bit. A crash
-	// before the bit is durable falls back to the base image rather than a
-	// partially written overlay block.
+// setMapped marks consecutive blocks as stored in the overlay.
+func (c *cowDisk) setMapped(blocks []uint64) error {
+	if len(blocks) == 0 {
+		return nil
+	}
+	// Persist the block payloads before publishing their allocation bits. A
+	// crash before a bit is durable falls back to the base image rather than a
+	// partially written overlay block. One flush covers the whole write: a
+	// flush for every 64 KB made installing a system very slow.
 	if err := c.delta.Sync(); err != nil {
 		return err
 	}
-	c.bitmap[index] |= 1 << (block % 8)
-	_, err := c.delta.WriteAt(c.bitmap[index:index+1], int64(cowHeaderSize)+int64(index))
+	first, last := blocks[0]/8, blocks[len(blocks)-1]/8
+	for _, block := range blocks {
+		c.bitmap[block/8] |= 1 << (block % 8)
+	}
+	_, err := c.delta.WriteAt(c.bitmap[first:last+1], int64(cowHeaderSize)+int64(first))
 	return err
 }
 

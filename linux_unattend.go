@@ -277,6 +277,9 @@ func linuxAutoArgs(im *Image, base string) string {
 	case "preseed":
 		return "auto=true priority=critical preseed/url=" + seed + "preseed.cfg"
 	case "kickstart":
+		if im.sanDisk {
+			return "inst.ks=" + seed + "ks.cfg?disk=iscsi"
+		}
 		return "inst.ks=" + seed + "ks.cfg"
 	}
 	return ""
@@ -331,6 +334,9 @@ func (a *App) hAuto(w http.ResponseWriter, r *http.Request) {
 	case name == "preseed.cfg" && method == "preseed":
 		body = renderPreseed(im)
 	case name == "ks.cfg" && method == "kickstart":
+		if r.URL.Query().Get("disk") == "iscsi" {
+			im = withSANDisk(im)
+		}
 		body = renderKickstart(im)
 	default:
 		http.NotFound(w, r)
@@ -598,11 +604,17 @@ func renderKickstart(im *Image) string {
 	for _, k := range linuxSSHKeys(la) {
 		fmt.Fprintf(&b, "sshkey --username=%s %s\n", ksQuote(user), ksQuote(k))
 	}
-	fmt.Fprintf(&b, "ignoredisk --only-use=%s\n", disk)
-	b.WriteString("zerombr\n")
-	fmt.Fprintf(&b, "clearpart --all --initlabel --drives=%s\n", disk)
+	if im.sanDisk {
+		// The assigned virtual disk has no fixed name: it is sda only when the
+		// computer has no disk of its own.
+		b.WriteString(kickstartSANDisk)
+	} else {
+		fmt.Fprintf(&b, "ignoredisk --only-use=%s\n", disk)
+		b.WriteString("zerombr\n")
+		fmt.Fprintf(&b, "clearpart --all --initlabel --drives=%s\n", disk)
+		b.WriteString("bootloader --location=mbr\n")
+	}
 	b.WriteString("autopart\n")
-	b.WriteString("bootloader --location=mbr\n")
 	b.WriteString("selinux --enforcing\n")
 	b.WriteString("firewall --enabled --service=ssh\n")
 	b.WriteString("services --enabled=sshd\n")

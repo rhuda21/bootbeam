@@ -223,6 +223,9 @@ func serveISCSI(ln net.Listener, a *App, listeners *iscsiListeners) {
 			conn.Close()
 			continue
 		}
+		if err := ackAtOnce(conn); err != nil {
+			iscsiLogf("ack", "iSCSI: writes from iPXE will be slow, as Windows delays its acknowledgements: %v", err)
+		}
 		a.svcSession("iscsi", 1)
 		go func() {
 			defer a.svcSession("iscsi", -1)
@@ -997,11 +1000,14 @@ func (s *iscsiSession) receiveWriteData(target iscsiTarget, itt []byte, file *os
 	if len(data) > want {
 		return errors.New("immediate data exceeds SCSI write length")
 	}
-	if len(data) > 0 {
-		if _, err := writeTargetAt(target, file, data, fileOffset); err != nil {
-			return err
-		}
+	if len(data) == want {
+		_, err := writeTargetAt(target, file, data, fileOffset)
+		return err
 	}
+	// Collect the whole command (16 MB at most) and store it in one go, so an
+	// overlay flushes its file once per command and not once per packet.
+	all := make([]byte, want)
+	copy(all, data)
 	burst := s.maxBurst
 	if burst <= 0 || burst > 256<<10 {
 		burst = 256 << 10
@@ -1040,14 +1046,13 @@ func (s *iscsiSession) receiveWriteData(target iscsiTarget, itt []byte, file *os
 			if !bytes.Equal(h[16:20], itt) || binary.BigEndian.Uint32(h[20:24]) != ttt || binary.BigEndian.Uint32(h[40:44]) != uint32(offset+received) || len(p) == 0 || received+len(p) > chunk {
 				return fmt.Errorf("invalid iSCSI Data-Out while writing disk")
 			}
-			if _, err = writeTargetAt(target, file, p, fileOffset+int64(offset+received)); err != nil {
-				return err
-			}
+			copy(all[offset+received:], p)
 			received += len(p)
 		}
 		offset += chunk
 	}
-	return nil
+	_, err := writeTargetAt(target, file, all, fileOffset)
+	return err
 }
 
 func writeTargetAt(target iscsiTarget, file *os.File, data []byte, offset int64) (int, error) {

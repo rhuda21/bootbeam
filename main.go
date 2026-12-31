@@ -94,11 +94,14 @@ type Image struct {
 	// Windows PE, then unpack it with expand.exe and load the drivers with
 	// drvload before wpeinit. They are loaded into Windows PE only, not into
 	// the installed system.
-	XPDrivers bool   `json:"xpDrivers,omitempty"`
-	Arch      string `json:"arch,omitempty"` // Windows: x86, amd64 or arm64, read from the media
-	Share     string `json:"share,omitempty"`
-	ShareUser string `json:"shareUser,omitempty"`
-	SharePass string `json:"sharePass,omitempty"`
+	XPDrivers bool `json:"xpDrivers,omitempty"`
+	// BypassChecks, for Windows 11 images: tell Setup to skip its hardware
+	// checks (TPM, Secure Boot, memory, processor and disk size).
+	BypassChecks bool   `json:"bypassChecks,omitempty"`
+	Arch         string `json:"arch,omitempty"` // Windows: x86, amd64 or arm64, read from the media
+	Share        string `json:"share,omitempty"`
+	ShareUser    string `json:"shareUser,omitempty"`
+	SharePass    string `json:"sharePass,omitempty"`
 	// Compatibility hook: HookOK = this layout supports it, Hook = switched on,
 	// HookArgs = kernel arguments to use instead of Args when it is on.
 	// ArchHook = ArchBang needs Bootbeam's own archiso initrd hook on every
@@ -135,6 +138,10 @@ type Image struct {
 	// LinuxAuto is the answer file (autoinstall, cloud-init, preseed or
 	// kickstart) Bootbeam serves for an automatic Linux install.
 	LinuxAuto *LinuxUnattend `json:"linuxAuto,omitempty"`
+
+	// sanDisk is set on a copy of the image while the computer that boots it has
+	// an assigned virtual disk attached (see withSANDisk). Never saved.
+	sanDisk bool
 }
 
 // Disk is a virtual disk base image (fixed/dynamic VHD or VHDX) for a
@@ -164,6 +171,10 @@ type Unattend struct {
 	User       string `json:"user,omitempty"`     // local administrator to create
 	Password   string `json:"password,omitempty"` // its password, also used for auto-logon
 	Wipe       bool   `json:"wipe,omitempty"`     // wipe disk 0 and use the whole disk
+
+	// Filled in by withMediaAnswers while an answer file is served; never saved.
+	uiLanguage string // display language on the media; "" = the same as Locale
+	keyboard   string // input locale; "" = the keyboard of Locale
 }
 
 // Stage is one recorded step of a computer's network boot, in the order the
@@ -231,6 +242,8 @@ type state struct {
 	Remember map[string]string `json:"remember,omitempty"`
 	// DiskAssignments maps each computer MAC to its persistent iSCSI disk.
 	DiskAssignments map[string]string `json:"diskAssignments,omitempty"`
+	// Cards holds the network card each computer boots from, keyed by MAC.
+	Cards map[string]*nicCard `json:"cards,omitempty"`
 }
 
 type App struct {

@@ -22,6 +22,8 @@ type OverlayInfo struct {
 	InUse         bool      `json:"inUse"`
 	Busy          bool      `json:"busy,omitempty"`
 	Modified      time.Time `json:"modified"`
+	// Card is the network card this computer boots from, when known.
+	Card string `json:"card,omitempty"`
 }
 
 // DiskView is a disk together with its stored client overlays. It is used for
@@ -29,6 +31,9 @@ type OverlayInfo struct {
 type DiskView struct {
 	*Disk
 	Overlays []OverlayInfo `json:"overlays,omitempty"`
+	// Assigned lists the computers this disk is assigned to that have no
+	// overlay yet. They can be prepared before their first start.
+	Assigned []OverlayInfo `json:"assigned,omitempty"`
 }
 
 func normalizeOverlayMAC(value string) (string, bool) {
@@ -121,10 +126,36 @@ func (a *App) listDiskOverlays(diskID string, size int64) []OverlayInfo {
 }
 
 func (a *App) diskViews(disks []Disk) []DiskView {
+	assigned, cards := map[string][]string{}, map[string]string{}
+	a.mu.Lock()
+	for mac, id := range a.st.DiskAssignments {
+		if m, ok := normalizeOverlayMAC(mac); ok {
+			assigned[id] = append(assigned[id], m)
+		}
+	}
+	for mac, c := range a.st.Cards {
+		if m, ok := normalizeOverlayMAC(mac); ok && c != nil {
+			cards[m] = c.label()
+		}
+	}
+	a.mu.Unlock()
 	out := make([]DiskView, 0, len(disks))
 	for i := range disks {
 		d := disks[i]
-		out = append(out, DiskView{Disk: &d, Overlays: a.listDiskOverlays(d.ID, d.Size)})
+		view := DiskView{Disk: &d, Overlays: a.listDiskOverlays(d.ID, d.Size)}
+		have := map[string]bool{}
+		for j := range view.Overlays {
+			o := &view.Overlays[j]
+			o.Card = cards[o.MAC]
+			have[o.MAC] = true
+		}
+		sort.Strings(assigned[d.ID])
+		for _, m := range assigned[d.ID] {
+			if !have[m] {
+				view.Assigned = append(view.Assigned, OverlayInfo{MAC: m, Card: cards[m]})
+			}
+		}
+		out = append(out, view)
 	}
 	return out
 }

@@ -85,17 +85,27 @@ func readWIMMeta(i *isoFS) (wimMeta, bool) {
 // file offset, and the original size. The XML is stored uncompressed, so it
 // can be read directly.
 func wimMetaFromISO(i *isoFS, e isoEntry) (wimMeta, bool) {
+	for _, s := range wimXMLFromISO(i, e) {
+		if m, ok := parseWIMXML(s); ok {
+			return m, true
+		}
+	}
+	return wimMeta{}, false
+}
+
+func wimXMLFromISO(i *isoFS, e isoEntry) []string {
 	r, err := i.reader(e)
 	if err != nil {
-		return wimMeta{}, false
+		return nil
 	}
 	hdr := make([]byte, 0xd0)
 	if _, err := r.ReadAt(hdr, 0); err != nil {
-		return wimMeta{}, false
+		return nil
 	}
 	if !bytes.HasPrefix(hdr, []byte("MSWIM\x00\x00\x00")) {
-		return wimMeta{}, false
+		return nil
 	}
+	var out []string
 	size := uint64(e.length())
 	for n := 0; n < 4; n++ {
 		at := 0x30 + n*24
@@ -116,14 +126,11 @@ func wimMetaFromISO(i *isoFS, e isoEntry) (wimMeta, bool) {
 		data := make([]byte, sz)
 		got, _ := r.ReadAt(data, int64(off))
 		data = data[:got]
-		if !looksLikeWIMXML(data) {
-			continue
-		}
-		if m, ok := parseWIMXML(decodeWIMXML(data)); ok {
-			return m, true
+		if looksLikeWIMXML(data) {
+			out = append(out, decodeWIMXML(data))
 		}
 	}
-	return wimMeta{}, false
+	return out
 }
 
 func looksLikeWIMXML(b []byte) bool {

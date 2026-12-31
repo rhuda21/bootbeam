@@ -654,7 +654,7 @@ function clientDetail(c) {
         : h('p', { class: 'sub' }, 'No remembered image. This computer shows the boot menu.'),
       nb ? h('p', {}, 'Next boot only: ', h('b', {}, nb.name)) : null),
       h('div', { class: 'card' }, h('div', { class: 'cardhead' }, h('h2', {}, 'Assigned iSCSI disk')),
-        h('p', { class: 'sub' }, 'An assigned disk is the default SAN boot target for this computer. Use Boot… to start a Windows installer; Bootbeam attaches the disk to WinPE for Setup. Windows and network-adapter support is required for SAN boot.'),
+        h('p', { class: 'sub' }, 'An assigned disk is the default SAN boot target for this computer. Use Boot… to start a Windows, Fedora or Rocky/AlmaLinux installer: Bootbeam attaches the disk, and the installer can install to it. The installed system needs Bootbeam running and a wired connection.'),
         h('div', { class: 'dactions' },
           h('label', { class: 'field' }, 'Disk', diskSelect),
           h('button', { class: 'btn ghost sm', type: 'button', disabled: !isMAC(c.mac), onclick: async () => {
@@ -903,6 +903,7 @@ function imageCard(im, pos, count, canOrder = true) {
   const opts = [];
   if (setup) opts.push(check('Use drivers', xp ? 'Add the driver folders chosen on the Drivers page to the Windows PE that runs winnt32. They are loaded into Windows PE only, not into the Windows 2000/XP/2003 installation itself.' : 'Add the driver folders chosen on the Drivers page to Windows PE and to the installed Windows.', !!im.drivers, patchBox((c) => ({ drivers: c }), 'Drivers will be used', 'Drivers turned off')));
   if (xp && ((im.arch || 'x86') === 'x86' || im.arch === 'amd64')) opts.push(check('Load the ISO\u2019s own drivers', 'Before Windows PE starts the network, unpack the network and storage drivers included on this Windows 2000/XP/2003 ISO into Windows PE and try them with drvload. The server packs them into a small cabinet that starts with Windows PE, so it works even when Windows PE has no working network driver. They stay in Windows PE only and are not installed into Windows. On 64-bit media, Windows PE loads only signed 64-bit drivers. Experimental.', !!im.xpDrivers, patchBox((c) => ({ xpDrivers: c }), 'ISO drivers will be tried in Windows PE', 'ISO drivers turned off')));
+  if (win && /^windows 11/i.test(im.autoName || im.name)) opts.push(check('Bypass Windows 11 checks', 'Let Windows 11 Setup continue on a computer without TPM 2.0 or Secure Boot, or with too little memory, an unsupported processor or a small disk. Works for new installs, with or without Automatic install. Microsoft does not support Windows 11 on such computers.', !!im.bypassChecks, patchBox((c) => ({ bypassChecks: c }), 'Windows 11 checks will be skipped', 'Windows 11 checks are back on')));
   if (im.mode === 'sanboot' && !im.folder) opts.push(check('Load ISO into RAM', 'Download the whole ISO into RAM and start it with Syslinux memdisk instead of attaching it as a virtual disc. Needs about the ISO size in memory. BIOS only; not available with Secure Boot.', !!im.loadRam, patchBox((c) => ({ loadRam: c }), 'The ISO will be loaded into RAM', 'The ISO will be attached directly')));
   if (im.distro === 'Puppy Linux') opts.push(check('Copy to RAM', 'With enough memory, Puppy copies its files (about 1 GB) into RAM while it starts, and then runs without the network. Turn this off to start sooner and use less memory; Bootbeam must then stay on while Puppy runs.', !im.noRamCopy, patchBox((c) => ({ noRamCopy: !c }))));
   if (im.hookOk) opts.push(check('Copy ISO into RAM', 'Download the whole ISO into RAM first, instead of reading it over the network share.', !!im.hook && !im.useNfs, patchBox((c) => ({ hook: c }))));
@@ -1298,10 +1299,15 @@ function renderDisks() {
   const overlays = [];
   for (const disk of disks) for (const o of (disk.overlays || [])) overlays.push({ ...o, disk });
   $('overlayCount').textContent = overlays.length;
+  // Assigned computers that have not written anything yet can be prepared too.
+  for (const disk of disks) for (const o of (disk.assigned || [])) overlays.push({ ...o, disk, none: true });
   $('diskOverlays').replaceChildren(overlays.length
     ? table('1.1fr .9fr .8fr .9fr .8fr 1.5fr', ['Disk', 'Client MAC', 'Changes', 'Last written', 'Status', 'Actions'], overlays.map((o) => {
       const active = o.inUse || o.busy;
-      const connState = o.busy ? h('span', { class: 'pill warn' }, 'Updating…')
+      const prepare = h('button', { class: 'btn ghost sm', type: 'button', disabled: active || !o.card,
+        title: active ? 'Shut this computer down first.' : !o.card ? 'Start this computer from Bootbeam once, up to the boot menu, so Bootbeam learns its network card.' : 'Set up this computer\'s network card in the Windows on this disk',
+        onclick: () => prepareOverlay(o) }, 'Prepare for this computer');
+      const connState = o.none ? h('span', { class: 'pill' }, 'Not started yet') : o.busy ? h('span', { class: 'pill warn' }, 'Updating…')
         : o.inUse ? h('span', { class: 'pill info' }, 'Connected')
         : h('span', { class: 'pill' }, 'Disconnected');
       const canCommit = !active && !o.disk.linked && o.changedBlocks > 0;
@@ -1312,18 +1318,31 @@ function renderDisks() {
       const discardTitle = active ? 'Disconnect the client before discarding this overlay.' : 'Delete this overlay without changing the base image';
       return [
         h('div', {}, h('b', {}, o.disk.name), h('div', { class: 'meta' }, o.disk.linked ? 'Linked ' + diskFormatName(o.disk.format) : 'Managed ' + diskFormatName(o.disk.format))),
-        h('span', { class: 'mono' }, prettyMAC(o.mac)),
+        h('div', {}, h('span', { class: 'mono' }, prettyMAC(o.mac)), o.card ? h('div', { class: 'meta' }, 'Card ' + o.card) : null),
         o.changedBytes ? fmtSize(o.changedBytes) : h('span', { class: 'sub' }, 'No changes yet'),
-        h('span', { class: 'sub' }, ago(o.modified)),
+        h('span', { class: 'sub' }, o.none ? '–' : ago(o.modified)),
         connState,
-        h('div', { class: 'dactions' },
+        h('div', { class: 'dactions' }, prepare, ...(o.none ? [] : [
           h('button', { class: 'btn ghost sm', type: 'button', disabled: !canCommit, title: commitTitle, onclick: () => commitOverlay(o) }, 'Save to image'),
-          h('button', { class: 'btn danger sm', type: 'button', disabled: active, title: discardTitle, onclick: () => discardOverlay(o) }, 'Discard')),
+          h('button', { class: 'btn danger sm', type: 'button', disabled: active, title: discardTitle, onclick: () => discardOverlay(o) }, 'Discard')])),
       ];
     }))
     : h('p', { class: 'sub' }, disks.length
       ? 'No client overlays yet. One is created automatically when a computer boots a virtual disk.'
       : 'Create a virtual disk first.'));
+}
+
+async function prepareOverlay(o) {
+  const ok = await ask('Prepare for this computer?',
+    'This sets up the network card of ' + prettyMAC(o.mac) + ' in the Windows on "' + o.disk.name + '", so that Windows can start on this computer. It is for Windows Vista to Windows 11.\n\nOnly this computer\'s overlay changes. The base image and other computers stay as they are, and discarding the overlay undoes it.\n\nWindows must have been shut down normally before.',
+    'Prepare');
+  if (!ok) return;
+  toast('Preparing Windows for this computer…');
+  try {
+    const r = await post('/api/disks/' + encodeURIComponent(o.disk.id) + '/overlays/' + encodeURIComponent(o.mac) + '/prepare', {});
+    toast(r.ready ? 'Windows on this disk already knows this network card. Nothing was changed.' : 'Prepared with driver ' + r.driver + '. Start this computer from the disk now.');
+  } catch (e) { toast(e.message, true); }
+  refresh();
 }
 
 async function commitOverlay(o) {
@@ -1659,6 +1678,7 @@ window.addEventListener('drop', (e) => {
 });
 
 // ---------- automatic install ----------
+const CURRENT_SYSTEM = 'Current system'; // saved as "current": the region of the computer running Bootbeam
 let installTarget = null;
 function openInstall(im) {
   installTarget = im;
@@ -1688,8 +1708,11 @@ function openInstall(im) {
     $('uIndex').value = u.index || '';
     $('uKey').value = u.productKey || '';
     $('uComputer').value = u.computer || '';
-    $('uLocale').value = u.locale || 'en-US';
-    $('uTimeZone').value = u.timeZone || 'UTC';
+    const region = status.region || {};
+    $('uLocale').value = u.locale === 'current' ? CURRENT_SYSTEM : u.locale || 'en-US';
+    $('uTimeZone').value = u.timeZone === 'current' ? CURRENT_SYSTEM : u.timeZone || 'UTC';
+    $('uCurrentRow').hidden = !region.locale;
+    $('uCurrentText').textContent = [region.locale, region.timeZone].filter(Boolean).join(', ');
     $('uUser').value = u.user || '';
     $('uPassword').value = u.password || '';
     $('uWipe').checked = !!u.wipe;
@@ -1709,6 +1732,10 @@ function syncInstall() {
   }
 }
 $('uOn').addEventListener('change', syncInstall);
+$('uCurrent').addEventListener('click', () => {
+  $('uLocale').value = CURRENT_SYSTEM;
+  if ((status.region || {}).timeZone) $('uTimeZone').value = CURRENT_SYSTEM;
+});
 $('lOn').addEventListener('change', syncInstall);
 $('uCancel').addEventListener('click', () => $('installDialog').close());
 $('installDialog').addEventListener('close', () => { installTarget = null; });

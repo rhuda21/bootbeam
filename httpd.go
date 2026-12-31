@@ -34,6 +34,7 @@ func (a *App) routes() http.Handler {
 	// Used by PXE clients (open on the network).
 	mux.HandleFunc("/boot.ipxe", a.hBoot)
 	mux.HandleFunc("/menu.ipxe", a.hMenu)
+	mux.HandleFunc("/nic.ipxe", a.hNIC)
 	mux.HandleFunc("/iso/", a.hISO)
 	mux.HandleFunc("/f/", a.hFile)
 	mux.HandleFunc("/pve/", a.hPVEInitrd)
@@ -123,7 +124,7 @@ func (w *httpCountWriter) Write(b []byte) (int, error) {
 
 func bootHTTPPath(p string) bool {
 	switch p {
-	case "/boot.ipxe", "/menu.ipxe", "/menu-bg.png", "/wimboot", "/memdisk", "/agent.exe", "/linuxagent":
+	case "/boot.ipxe", "/menu.ipxe", "/nic.ipxe", "/menu-bg.png", "/wimboot", "/memdisk", "/agent.exe", "/linuxagent":
 		return true
 	}
 	for _, prefix := range []string{"/iso/", "/f/", "/pve/", "/winpe/", "/hook/", "/drivers/", "/auto/"} {
@@ -232,6 +233,7 @@ func (a *App) hStatus(w http.ResponseWriter, r *http.Request) {
 	a.mu.Unlock()
 	_, iscsiPort, _ := net.SplitHostPort(iscsiAddr)
 	resp["iscsiPort"] = iscsiPort
+	resp["region"] = currentRegion()
 	resp["iscsiTargets"] = iscsiTargets
 	resp["disks"] = a.diskViews(disks)
 	if runtime.GOOS == "windows" {
@@ -900,6 +902,8 @@ func (a *App) hDisk(w http.ResponseWriter, r *http.Request) {
 			a.hDiskOverlay(w, r, parts[0], parts[2], false)
 		case len(parts) == 4 && parts[2] != "" && parts[3] == "commit":
 			a.hDiskOverlay(w, r, parts[0], parts[2], true)
+		case len(parts) == 4 && parts[2] != "" && parts[3] == "prepare":
+			a.hDiskPrepare(w, r, parts[0], parts[2])
 		default:
 			http.NotFound(w, r)
 		}
@@ -1236,19 +1240,20 @@ func (a *App) hImage(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimPrefix(r.URL.Path, "/api/images/")
 	if r.Method == http.MethodPatch {
 		var req struct {
-			Name      *string        `json:"name"`
-			Hook      *bool          `json:"hook"`
-			Drivers   *bool          `json:"drivers"`
-			XPDrivers *bool          `json:"xpDrivers"`
-			LoadRAM   *bool          `json:"loadRam"`
-			NoRAMCopy *bool          `json:"noRamCopy"`
-			UseNFS    *bool          `json:"useNfs"`
-			Share     *string        `json:"share"`
-			ShareUser *string        `json:"shareUser"`
-			SharePass *string        `json:"sharePass"`
-			PEImage   *string        `json:"peImage"`
-			Unattend  *Unattend      `json:"unattend"`
-			LinuxAuto *LinuxUnattend `json:"linuxAuto"`
+			Name         *string        `json:"name"`
+			Hook         *bool          `json:"hook"`
+			Drivers      *bool          `json:"drivers"`
+			XPDrivers    *bool          `json:"xpDrivers"`
+			LoadRAM      *bool          `json:"loadRam"`
+			NoRAMCopy    *bool          `json:"noRamCopy"`
+			BypassChecks *bool          `json:"bypassChecks"`
+			UseNFS       *bool          `json:"useNfs"`
+			Share        *string        `json:"share"`
+			ShareUser    *string        `json:"shareUser"`
+			SharePass    *string        `json:"sharePass"`
+			PEImage      *string        `json:"peImage"`
+			Unattend     *Unattend      `json:"unattend"`
+			LinuxAuto    *LinuxUnattend `json:"linuxAuto"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -1312,6 +1317,14 @@ func (a *App) hImage(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			found.XPDrivers = *req.XPDrivers
+		}
+		if req.BypassChecks != nil {
+			if *req.BypassChecks && !isWindows11(found) {
+				a.mu.Unlock()
+				http.Error(w, "only Windows 11 images have these checks", http.StatusBadRequest)
+				return
+			}
+			found.BypassChecks = *req.BypassChecks
 		}
 		if req.NoRAMCopy != nil {
 			if *req.NoRAMCopy && found.Distro != puppyDistro {
@@ -1386,6 +1399,9 @@ func (a *App) hImage(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			u.Version = strings.TrimSpace(u.Version)
+			if u.Version == "10" { // the same as the default
+				u.Version = ""
+			}
 			if u.Version != "" && u.Version != "7" {
 				a.mu.Unlock()
 				http.Error(w, "unknown Windows version", http.StatusBadRequest)
@@ -1393,8 +1409,8 @@ func (a *App) hImage(w http.ResponseWriter, r *http.Request) {
 			}
 			u.ProductKey = strings.TrimSpace(u.ProductKey)
 			u.Computer = strings.TrimSpace(u.Computer)
-			u.Locale = strings.TrimSpace(u.Locale)
-			u.TimeZone = strings.TrimSpace(u.TimeZone)
+			u.Locale = normalizeCurrent(u.Locale)
+			u.TimeZone = normalizeCurrent(u.TimeZone)
 			u.User = strings.TrimSpace(u.User)
 			if u.Index < 0 || u.Index > 50 {
 				a.mu.Unlock()
@@ -1591,6 +1607,7 @@ func (a *App) hBoot(w http.ResponseWriter, r *http.Request) {
 	// sb=1 tells the menu that Secure Boot is on, so it can grey out what cannot
 	// run. Every step is allowed to fail: BIOS and older loaders simply leave sb 0.
 	io.WriteString(w, "#!ipxe\nset sb 0\nisset ${efi/SecureBoot:uint8} || goto sbdone\niseq ${efi/SecureBoot:uint8} 1 || goto sbdone\nset sb 1\n:sbdone\n")
+	io.WriteString(w, nicReport(r.Host))
 	fmt.Fprintf(w, "chain http://%s/menu.ipxe?mac=${net0/mac}&arch=${buildarch}&platform=${platform}&sb=${sb} || exit\n", r.Host)
 }
 
@@ -1630,6 +1647,18 @@ func (a *App) hMenu(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// usual is what this computer starts by itself on every boot: its
+	// remembered image or disk, otherwise its assigned disk. The scripts below
+	// return to the menu with skip=<usual>, so that a target that failed is not
+	// started again at once and the menu stays open when it reloads itself.
+	usual := a.st.Remember[mac]
+	if usual == "" && assignedDisk != nil {
+		usual = assignedDisk.ID
+	}
+	menuURL := base + "/menu.ipxe?mac=${net0/mac}&arch=${buildarch}&platform=${platform}&sb=${sb}"
+	if usual != "" {
+		menuURL += "&skip=" + url.QueryEscape(usual)
+	}
 	forceMenu := false
 	cleared := false
 	var captureIm *Image
@@ -1662,9 +1691,11 @@ func (a *App) hMenu(w http.ResponseWriter, r *http.Request) {
 		delete(a.st.BootOne, mac)
 		cleared = true
 	}
-	if !forceMenu && direct == nil && directDisk == nil {
+	skipUsual := usual != "" && q.Get("skip") == usual
+	if !forceMenu && !skipUsual && direct == nil && directDisk == nil {
 		// A remembered computer always starts its image and never sees the
-		// menu. This is not cleared here: it stays until it is forgotten.
+		// menu, unless that just failed. This is not cleared here: it stays
+		// until it is forgotten.
 		if id := a.st.Remember[mac]; id != "" {
 			for _, im := range imgs {
 				if im.ID == id {
@@ -1700,7 +1731,7 @@ func (a *App) hMenu(w http.ResponseWriter, r *http.Request) {
 		a.st.NextBoot = ""
 		cleared = true
 	}
-	if !forceMenu && direct == nil && directDisk == nil && assignedDisk != nil {
+	if !forceMenu && !skipUsual && direct == nil && directDisk == nil && assignedDisk != nil {
 		directDisk = assignedDisk
 	}
 	if cleared {
@@ -1714,13 +1745,22 @@ func (a *App) hMenu(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// A disk nothing was installed on yet cannot start: show the menu, where an
+	// installer can be picked.
+	emptyDisk := ""
+	if directDisk != nil && a.diskIsBlank(directDisk, mac) {
+		emptyDisk = menuClean.Replace(directDisk.Name)
+		a.touch(ip, mac, arch, "Virtual disk "+directDisk.Name+" is empty (showing the menu to choose an installer)", "")
+		directDisk = nil
+	}
+
 	w.Header().Set("Content-Type", "text/plain")
 	if captureIm != nil {
 		a.touch(ip, mac, arch, "Starting capture mode (chosen in Bootbeam)", captureIm.Name)
 		var b strings.Builder
 		b.WriteString("#!ipxe\nimgfree\n")
 		if a.writeCaptureBoot(&b, captureIm, base) {
-			fmt.Fprintf(&b, ":failed\necho Boot failed. Press any key to return to the boot menu.\nprompt\nchain %s/menu.ipxe?mac=${net0/mac}&arch=${buildarch}&platform=${platform}&sb=${sb} || exit\n", base)
+			fmt.Fprintf(&b, ":failed\necho Boot failed. Press any key to return to the boot menu.\nprompt\nchain %s || exit\n", menuURL)
 			io.WriteString(w, b.String())
 			return
 		}
@@ -1729,13 +1769,17 @@ func (a *App) hMenu(w http.ResponseWriter, r *http.Request) {
 		a.touch(ip, mac, arch, "Starting "+direct.Name+" (chosen in Bootbeam)", direct.Name)
 		var b strings.Builder
 		b.WriteString("#!ipxe\nimgfree\n")
-		if direct.Mode == "wimboot" && assignedDisk != nil && !writeDiskAttach(&b, assignedDisk, hostOnly(r.Host), a.iscsiPort(), mac) {
+		attach := assignedDisk != nil && installsToSAN(direct)
+		if attach && !writeDiskAttach(&b, assignedDisk, hostOnly(r.Host), a.iscsiPort(), mac) {
 			b.WriteString("echo Could not attach this computer's assigned iSCSI disk.\ngoto failed\n")
 			io.WriteString(w, b.String())
 			return
 		}
+		if attach {
+			direct = withSANDisk(direct)
+		}
 		if a.writeImageBoot(&b, direct, base) {
-			fmt.Fprintf(&b, ":failed\necho Boot failed. Press any key to return to the boot menu.\nprompt\nchain %s/menu.ipxe?mac=${net0/mac}&arch=${buildarch}&platform=${platform}&sb=${sb} || exit\n", base)
+			fmt.Fprintf(&b, ":failed\necho Boot failed. Press any key to return to the boot menu.\nprompt\nchain %s || exit\n", menuURL)
 			io.WriteString(w, b.String())
 			return
 		}
@@ -1745,7 +1789,7 @@ func (a *App) hMenu(w http.ResponseWriter, r *http.Request) {
 		var b strings.Builder
 		b.WriteString("#!ipxe\nimgfree\n")
 		if writeDiskBoot(&b, directDisk, hostOnly(r.Host), a.iscsiPort(), mac) {
-			fmt.Fprintf(&b, ":failed\necho Disk boot failed. Press any key to return to the boot menu.\nprompt\nchain %s/menu.ipxe?mac=${net0/mac}&arch=${buildarch}&platform=${platform}&sb=${sb} || exit\n", base)
+			fmt.Fprintf(&b, ":failed\necho Disk boot failed. Press any key to return to the boot menu.\nprompt\nchain %s || exit\n", menuURL)
 			io.WriteString(w, b.String())
 			return
 		}
@@ -1758,6 +1802,9 @@ func (a *App) hMenu(w http.ResponseWriter, r *http.Request) {
 	head.WriteString("#!ipxe\n:start\nimgfree\n")
 	head.WriteString(menuLook(base))
 	head.WriteString("menu Bootbeam  -  choose what to boot\n")
+	if emptyDisk != "" {
+		fmt.Fprintf(&head, "item --gap -- The disk %s is empty. Choose an installer:\n", emptyDisk)
+	}
 	var capHead strings.Builder // the Capture sub menu
 	firstImg := true
 	for _, im := range imgs {
@@ -1778,10 +1825,14 @@ func (a *App) hMenu(w http.ResponseWriter, r *http.Request) {
 		}
 		fmt.Fprintf(&head, "item i%s %s\n", im.ID, label)
 		fmt.Fprintf(&body, ":i%s\n", im.ID)
-		if im.Mode == "wimboot" && assignedDisk != nil && !writeDiskAttach(&body, assignedDisk, hostOnly(r.Host), a.iscsiPort(), mac) {
+		attach := assignedDisk != nil && installsToSAN(im)
+		if attach && !writeDiskAttach(&body, assignedDisk, hostOnly(r.Host), a.iscsiPort(), mac) {
 			fmt.Fprintln(&body, "echo Could not attach this computer's assigned iSCSI disk.")
 			fmt.Fprintln(&body, "goto failed")
 			continue
+		}
+		if attach {
+			im = withSANDisk(im)
 		}
 		if !a.writeImageBoot(&body, im, base) {
 			fmt.Fprintf(&body, "goto failed\n")
@@ -1836,7 +1887,7 @@ func (a *App) hMenu(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, "item --gap --\nitem back Back to the main menu\n")
 		io.WriteString(w, "choose --default back sub && goto ${sub} || goto start\n:back\ngoto start\n")
 	}
-	fmt.Fprintf(w, ":reloadmenu\necho Reloading the menu from Bootbeam...\nchain %s/menu.ipxe?mac=${net0/mac}&arch=${buildarch}&platform=${platform}&sb=${sb} || goto start\n", base)
+	fmt.Fprintf(w, ":reloadmenu\necho Reloading the menu from Bootbeam...\nchain %s || goto start\n", menuURL)
 	io.WriteString(w, ":local\nexit\n:failed\necho Boot failed. Press any key to return to the menu.\nprompt\ngoto start\n")
 }
 
@@ -1878,7 +1929,7 @@ func writeDiskAttach(b *strings.Builder, disk *Disk, host, port, mac string) boo
 	if !ok {
 		return false
 	}
-	fmt.Fprintf(b, "echo Attaching assigned disk %s for Windows Setup...\nset keep-san 1\nsanhook --drive 0x80 %s || goto failed\n", menuClean.Replace(disk.Name), uri)
+	fmt.Fprintf(b, "echo Attaching assigned disk %s for the installer...\nset keep-san 1\nsanhook --drive 0x80 %s || goto failed\n", menuClean.Replace(disk.Name), uri)
 	return true
 }
 
@@ -2370,7 +2421,7 @@ func (a *App) hWinPE(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		io.WriteString(w, winpeshl)
 	default:
-		files := unattendedFiles(im, a.driverPlanFor(im).peDirs())
+		files := unattendedFiles(withMediaAnswers(im, iso, currentRegion()), a.driverPlanFor(im).peDirs())
 		doc, ok := files[name]
 		if !ok {
 			http.NotFound(w, r)
@@ -2589,6 +2640,9 @@ func (a *App) winpeScripts(im *Image, host string) (string, string) {
 	// STATUS_ARRAY_BOUNDS_EXCEEDED (0xC000008C). Keep the root path as a
 	// fallback for unusual media.
 	b.WriteString("if exist \"%DRV%" + rel + "\\sources\\setup.exe\" set \"SETUP=%DRV%" + rel + "\\sources\\setup.exe\"\r\n")
+	if im.BypassChecks && isWindows11(im) {
+		writeBypassChecks(&b)
+	}
 	// Use the answer files Bootbeam generated for this image, when it did.
 	// BIOS and UEFI need different partition layouts, so ask WinPE which
 	// firmware is running and pick the matching file.

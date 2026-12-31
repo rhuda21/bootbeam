@@ -92,13 +92,29 @@ Options: `-http :8080`  `-data pxe-data`  `-no-browser`  `-smb :445` (`-smb off`
   managed base VHD or VHDX and remove the overlay, so the next boot starts from
   the updated image) or **Discard** it. Saving requires all iSCSI clients on
   that disk to be disconnected, and is disabled for linked images, which stay
-  read-only. Only managed fixed VHD disks can be resized; dynamic formats and
+  read-only. **Prepare for this computer** (nicprep.go) adds a computer's
+  network card to the Windows on the disk, in that computer's overlay only.
+  Windows that starts from iSCSI needs a working card before it can read its
+  disk, so it cannot set up a new one itself. The first boot script
+  (`/boot.ipxe`) reports the card's PCI identity to `/nic.ipxe`; the button
+  then copies the registry records of a card Windows already knows, or uses
+  another driver kept in the driver store. The registry is edited directly
+  (regf.go) through a small NTFS writer (ntfsvol.go), so no Windows tools are
+  needed. It refuses disks that use BitLocker, are hibernated or were not shut
+  down normally. The method was boot-tested with Vista only; Windows 7 to 11
+  use the same method but are untested. Only managed fixed VHD disks can be resized; dynamic formats and
   linked images keep their size. Differencing disks with a parent, VHDX images
   with an unflushed log, and unsupported metadata or block/sector sizes are
   rejected with an error instead of being read incorrectly.
   Assign a disk to a computer in Computers to make it that computer's default
   SAN boot target and attach it to WinPE when starting a Windows installer;
   the iPXE SAN connection is preserved for WinPE to take over.
+  Fedora and RHEL family installers (Anaconda) get the disk the same way: iPXE
+  leaves its details in memory (iBFT) and `rd.iscsi.firmware=1` makes the
+  installer log in to it. With an assigned disk, an automatic (kickstart)
+  install uses only that disk, whatever disk name is set on the image, and stops
+  if it is not connected. Not yet tested with a full install; Linux connecting
+  to the disk and writing to it was tested in BIOS and UEFI virtual machines.
   Windows SAN boot depends on the Windows edition and network adapter; disk
   assignments are not access control because the target has no authentication.
 - **Several networks** (bind*.go): each ticked connection gets its own DHCP and
@@ -291,8 +307,22 @@ server**, which serves the ISO's files read-only without extracting them. It
 accepts only the share user and password Bootbeam shows for that image (verified
 with NTLMv2), so a wrong password fails with the usual Windows error 1326.
 
+**Bypass Windows 11 checks** in a Windows 11 image's settings (off by default)
+makes Setup skip its TPM 2.0, Secure Boot, memory, processor and disk size
+checks: before starting Setup, `install.bat` adds the `BypassTPMCheck`,
+`BypassSecureBootCheck`, `BypassRAMCheck`, `BypassCPUCheck` and
+`BypassStorageCheck` values to `HKLM\SYSTEM\Setup\LabConfig` in Windows PE. It
+is for new installs. Windows 11 24H2 and later still cannot run on processors
+without SSE4.2 and POPCNT.
+
 Windows Setup normally asks for a language, a disk, an edition and a product
-key. **Automatic install** on a Windows image writes an `unattend.xml` that
+key. A blank key on a retail Windows 10 or 11 image is replaced with
+Microsoft's generic key for the chosen edition, which does not activate it.
+**Current system** as region or time zone uses the settings of the computer
+Bootbeam runs on (region, first keyboard layout, time zone), looked up when the
+answer file is served; on Linux and macOS servers only the region is known. The
+display language is always one the ISO has, because Setup stops at its language
+page otherwise. **Automatic install** on a Windows image writes an `unattend.xml` that
 wimboot injects, and `install.bat` starts `setup.exe /unattend:` with the file
 matching the firmware (BIOS and UEFI need different partition layouts). Fill in
 what you care about; empty fields stay with Setup's own choice. Turning on

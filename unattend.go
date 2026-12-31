@@ -92,6 +92,17 @@ func renderUnattend(im *Image, uefi bool, dirs []string) string {
 	if tz == "" {
 		tz = "UTC"
 	}
+	uiLang, keyboard := u.uiLanguage, u.keyboard
+	if uiLang == "" {
+		uiLang = locale
+	}
+	if keyboard == "" {
+		keyboard = locale
+	}
+	// The same answers are needed twice: for Setup itself, and for the region
+	// and keyboard pages Windows shows on its first start.
+	international := fmt.Sprintf("      <InputLocale>%s</InputLocale>\n      <SystemLocale>%s</SystemLocale>\n      <UILanguage>%s</UILanguage>\n      <UserLocale>%s</UserLocale>\n",
+		esc(keyboard), esc(locale), esc(uiLang), esc(locale))
 	comp := strings.TrimSpace(u.Computer)
 	user := strings.TrimSpace(u.User)
 	pass := u.Password
@@ -104,11 +115,8 @@ func renderUnattend(im *Image, uefi bool, dirs []string) string {
 	// ---- windowsPE: language, disk layout, edition and key ----
 	b.WriteString("  <settings pass=\"windowsPE\">\n")
 	fmt.Fprintf(&b, "    <component name=\"Microsoft-Windows-International-Core-WinPE\" processorArchitecture=\"amd64\" publicKeyToken=\"31bf3856ad364e35\" language=\"neutral\" versionScope=\"nonSxS\" %s>\n", nsAttrs)
-	fmt.Fprintf(&b, "      <SetupUILanguage><UILanguage>%s</UILanguage></SetupUILanguage>\n", esc(locale))
-	fmt.Fprintf(&b, "      <InputLocale>%s</InputLocale>\n", esc(locale))
-	fmt.Fprintf(&b, "      <SystemLocale>%s</SystemLocale>\n", esc(locale))
-	fmt.Fprintf(&b, "      <UILanguage>%s</UILanguage>\n", esc(locale))
-	fmt.Fprintf(&b, "      <UserLocale>%s</UserLocale>\n", esc(locale))
+	fmt.Fprintf(&b, "      <SetupUILanguage><UILanguage>%s</UILanguage><WillShowUI>OnError</WillShowUI></SetupUILanguage>\n", esc(uiLang))
+	b.WriteString(international)
 	b.WriteString("    </component>\n")
 	b.WriteString(pnpWinPE(dirs))
 
@@ -143,6 +151,7 @@ func renderUnattend(im *Image, uefi bool, dirs []string) string {
 
 	// ---- oobeSystem: skip the out-of-box screens, create the account ----
 	b.WriteString("  <settings pass=\"oobeSystem\">\n")
+	fmt.Fprintf(&b, "    <component name=\"Microsoft-Windows-International-Core\" processorArchitecture=\"amd64\" publicKeyToken=\"31bf3856ad364e35\" language=\"neutral\" versionScope=\"nonSxS\" %s>\n%s    </component>\n", nsAttrs, international)
 	fmt.Fprintf(&b, "    <component name=\"Microsoft-Windows-Shell-Setup\" processorArchitecture=\"amd64\" publicKeyToken=\"31bf3856ad364e35\" language=\"neutral\" versionScope=\"nonSxS\" %s>\n", nsAttrs)
 	b.WriteString("      <OOBE>\n")
 	b.WriteString("        <HideEULAPage>true</HideEULAPage>\n")

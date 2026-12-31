@@ -308,6 +308,7 @@
             <div class="cardhead"><h2>Client overlays</h2><span class="count" id="overlayCount">0</span></div>
             <div id="diskOverlays"></div>
             <p class="hint">Each client MAC that boots a virtual disk writes into its own overlay; the shared base image is not changed. <b>Save to image</b> copies the overlay's changed blocks into the base VHD/VHDX and deletes the overlay, so the next boot starts from the updated image. Shut the client down and disconnect it from the disk first. Saving is available for managed disks only. An overlay with no changes is removed automatically when the client disconnects.</p>
+            <p class="hint"><b>Prepare for this computer</b> sets up a computer's network card in the Windows on the disk (Vista to Windows 11), for when Windows stops or restarts because it was installed on a computer with a different card. Start the computer from Bootbeam once, up to the boot menu, so its card is known, and assign it the disk or let it create an overlay. Only that computer's overlay changes; <b>Discard</b> undoes it.</p>
           </div>
           <div class="card"><div class="cardhead"><h2>Boot compatibility and access</h2></div><p class="hint">iPXE connects the selected target with SAN boot. The installed OS must support booting from iSCSI and have its network driver available early in startup. A blank disk will not boot until an OS has been installed. Each unique client MAC gets its own writable overlay, so clients can share the base image. Clients using the same MAC reuse that overlay. Use <b>Save to image</b> after installing Windows so other computers can start from the same base. There is no CHAP authentication yet, so use a trusted boot network.</p></div>
         </div>
@@ -476,11 +477,11 @@
         <label class="field">Edition number
           <input type="text" id="uIndex" inputmode="numeric" placeholder="1 (first edition in the ISO)"></label>
         <label class="field">Product key
-          <input type="text" id="uKey" placeholder="Optional" autocomplete="off"></label>
+          <input type="text" id="uKey" placeholder="Optional; blank installs without activating" autocomplete="off"></label>
         <label class="field">Computer name
           <input type="text" id="uComputer" placeholder="Optional" autocomplete="off"></label>
-        <label class="field">Language
-          <input type="text" id="uLocale" placeholder="en-US" autocomplete="off"></label>
+        <label class="field">Region and keyboard
+          <input type="text" id="uLocale" list="regionList" placeholder="en-US" autocomplete="off"></label>
         <label class="field">Time zone
           <input type="text" id="uTimeZone" list="tzList" placeholder="UTC" autocomplete="off"></label>
         <label class="field">User name
@@ -488,6 +489,7 @@
         <label class="field">Password
           <input type="password" id="uPassword" placeholder="Optional" autocomplete="new-password"></label>
       </div>
+      <p class="hint" id="uCurrentRow"><button class="link" type="button" id="uCurrent">Use Current system</button> for region, keyboard and time zone: <span id="uCurrentText"></span>. Windows itself uses the language of the ISO.</p>
       <label class="check"><input type="checkbox" id="uWipe"> Erase disk 0 and install on it</label>
       <p class="hint"><b>Careful:</b> erasing deletes everything on the first disk of the computer that boots this image.</p>
     </div>
@@ -528,7 +530,11 @@
       </div>
       <p class="hint">Auto picks Ubuntu autoinstall for Ubuntu/Mint images, kickstart for Fedora/RHEL-family installers, preseed for Debian installers, and cloud-init otherwise. Autoinstall needs a subiquity-based image (Ubuntu Server, Ubuntu Desktop 23.04+; some flavors use Calamares and ignore it). Preseed is for Debian / Ubuntu debian-installer media; kickstart is for Fedora / RHEL-family installers; cloud-init needs an image that runs cloud-init on boot. <b>Careful:</b> automatic installation erases the selected disk.</p>
     </div>
+    <datalist id="regionList">
+      <option value="Current system"></option><option value="en-US"></option><option value="en-GB"></option><option value="en-CA"></option><option value="en-AU"></option><option value="en-IE"></option><option value="en-IN"></option><option value="de-DE"></option><option value="fr-FR"></option><option value="es-ES"></option><option value="es-MX"></option><option value="it-IT"></option><option value="pt-BR"></option><option value="pt-PT"></option><option value="nl-NL"></option><option value="pl-PL"></option><option value="sv-SE"></option><option value="da-DK"></option><option value="nb-NO"></option><option value="fi-FI"></option><option value="tr-TR"></option><option value="ja-JP"></option>
+    </datalist>
     <datalist id="tzList">
+      <option value="Current system"></option>
       <option value="UTC"></option><option value="GMT Standard Time"></option><option value="W. Europe Standard Time"></option><option value="Central Europe Standard Time"></option><option value="E. Europe Standard Time"></option><option value="Eastern Standard Time"></option><option value="Central Standard Time"></option><option value="Mountain Standard Time"></option><option value="Pacific Standard Time"></option><option value="India Standard Time"></option><option value="China Standard Time"></option><option value="Tokyo Standard Time"></option><option value="AUS Eastern Standard Time"></option>
     </datalist>
     <datalist id="tzLinuxList">
